@@ -3297,9 +3297,12 @@ void Runtime_EndpointGuardDoesNotReplayAuthorizationWhileBlocked()
     Assert(host.Requests.empty(), "Late authorization while mismatched must remain local");
     ConfigureGuardedEndpoint(host);
     runtime.Tick(host);
+    runtime.HandleClientAuthorized(host);
+    runtime.HandlePlayerConnected(host, 2);
+    TickFrames(runtime, host);
     Assert(std::none_of(host.Requests.begin(), host.Requests.end(), [](const auto& request) {
         return request.Url.ends_with("/rules/evaluate");
-    }), "Recovery must not submit a rules trigger queued by a blocked authorization callback");
+    }), "Unrelated post-recovery callbacks must not evaluate an admission observed while blocked");
     runtime.Shutdown(host);
     RemoveTestConfig(config);
 }
@@ -3346,12 +3349,66 @@ void Runtime_EndpointGuardDisconnectRetiresConnectionDuringLockout()
     host.CurrentTime += 1;
     runtime.Tick(host);
     runtime.HandlePlayerConnected(host, 2);
+    TickFrames(runtime, host, 3);
+    Assert(evaluations == 1 && host.DroppedPlayers.empty(),
+        "A reconnect observed while blocked must stay suppressed after recovery");
+    runtime.HandlePlayerDisconnected(host, 2);
+    runtime.HandlePlayerConnect(host, 2, "198.51.100.10");
+    runtime.HandlePlayerConnected(host, 2);
     TickFrames(runtime, host, 12);
     Assert(evaluations == 2 &&
         originalTrigger.String("connectionId") != recoveredTrigger.String("connectionId") &&
         originalTrigger.Unsigned("connectionGeneration") != recoveredTrigger.Unsigned("connectionGeneration") &&
         host.DroppedPlayers.empty(),
         "Same-player reconnect during lockout needs a fresh connection and must reject retained old-connection effects");
+    runtime.Shutdown(host);
+    RemoveTestConfig(config);
+}
+
+void Runtime_EndpointGuardPreservesAdmissionAndCancelsReentrantCompletion()
+{
+    const auto config = WriteRuntimeConfig("endpoint-reentrant-completion", std::nullopt, kEndpointGuardFields);
+    FakeHost host;
+    ConfigureTestPlayer(host);
+    ConfigureGuardedEndpoint(host);
+    int evaluations = 0;
+    host.ResponseFactory = [&](const auto& request) -> portal_cod4x::HttpResponse {
+        if (request.Url.ends_with("/evaluate"))
+        {
+            ++evaluations;
+            const auto trigger = *RulesJsonReader::Parse(request.Body);
+            return {200, RulesReply(CommandForTrigger(trigger, "PrivateMessage").Dump(),
+                "\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\"", true)};
+        }
+        return {200, RulesReply()};
+    };
+    portal_cod4x::PluginRuntime runtime(config.string());
+    runtime.Initialize(host, "0.4.0");
+    host.OnChat = [&](int) {
+        host.CvarValues["net_port"] = "28961";
+        runtime.HandleChatMessage(host, 2, "blocked callback", false);
+    };
+    runtime.HandlePlayerConnect(host, 2, "198.51.100.10");
+    runtime.HandlePlayerConnected(host, 2);
+    TickFrames(runtime, host);
+    runtime.HandlePlayerConnect(host, 2, "198.51.100.11");
+    Assert(evaluations == 1 && host.PrivateMessages.size() == 1 && host.OpenRequests == 0,
+        "The final dispatched effect must tolerate a reentrant endpoint lockout");
+    ConfigureGuardedEndpoint(host);
+    host.CurrentTime += 10;
+    runtime.Tick(host);
+    runtime.HandleClientAuthorized(host);
+    runtime.HandlePlayerConnected(host, 2);
+    TickFrames(runtime, host, 12);
+    Assert(evaluations == 1 && std::none_of(host.Requests.begin(), host.Requests.end(), [](const auto& request) {
+        return request.Url.ends_with("/rules/poll");
+    }), "Recovery must not rebuild a canceled retry/continuation or an existing admission/IP observation");
+    Assert(std::count_if(host.Requests.begin(), host.Requests.end(), [](const auto& request) {
+        return request.Url.ends_with("/events/player-connected");
+    }) == 1, "Existing admission markers must prevent reuse of the original connected event ID");
+    Assert(std::any_of(host.Requests.begin(), host.Requests.end(), [](const auto& request) {
+        return request.Url.ends_with("/rules/outcomes");
+    }), "The outcome already dispatched before lockout must still be retried after recovery");
     runtime.Shutdown(host);
     RemoveTestConfig(config);
 }
@@ -4616,6 +4673,7 @@ int main()
     Runtime_EndpointGuardStopsRemainingEffectsAndOutcomeResponses();
     Runtime_EndpointGuardDoesNotReplayAuthorizationWhileBlocked();
     Runtime_EndpointGuardDisconnectRetiresConnectionDuringLockout();
+    Runtime_EndpointGuardPreservesAdmissionAndCancelsReentrantCompletion();
     Runtime_SteamBanMatchingPreservesPlayerIdOwnership();
     Runtime_SteamBanExpiryAndPaginationRetainIndependentAssociations();
     Runtime_SteamBanRefreshHandlesMissingAndInvalidIdentities();

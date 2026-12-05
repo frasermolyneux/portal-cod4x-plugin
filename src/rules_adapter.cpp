@@ -126,7 +126,15 @@ bool PluginRuntime::IsCurrentRulesTarget(ICod4xHost& host, const PendingRulesEva
 
 void PluginRuntime::QueueRulesEvaluation(ICod4xHost& host, ConnectedPlayerState& player, std::string_view observationId)
 {
-    if (!RefreshEndpointGuard(host) || !IsIngestConfigured())
+    if (!RefreshEndpointGuard(host))
+    {
+        if (player.ConnectedObservationId.empty())
+        {
+            player.PortalAdmissionSuppressed = true;
+        }
+        return;
+    }
+    if (!IsIngestConfigured() || player.PortalAdmissionSuppressed)
     {
         return;
     }
@@ -530,6 +538,10 @@ bool PluginRuntime::CompleteRulesEvaluation(ICod4xHost& host, const HttpResponse
         LogInfo(host, "Rules action " + *executionId + ": " + result.Outcome + " (" + result.Detail + ")");
     }
 
+    if (!RefreshEndpointGuard(host))
+    {
+        return false;
+    }
     auto poll = target;
     poll.ExecutionIds.clear();
     for (const auto& entry : pendingRulesPolls)

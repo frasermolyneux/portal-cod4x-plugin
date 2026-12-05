@@ -41,7 +41,10 @@ Lockout cancels in-flight HTTP handles before responses can be applied, discards
 batches/queued triggers/continuations, suppresses cached Portal ban enforcement, and
 logs unresolved rules work that may require cloud reconciliation. Already dispatched
 outcomes are retained for retry after recovery; events observed while blocked are not
-replayed. Local server-originated bans, their RCON dump, startup chat and health remain
+replayed. Admissions observed while blocked stay suppressed across later callbacks
+until a genuine new admission; existing connection observation/deduplication markers
+are preserved so recovery does not reuse an old event ID with a new payload.
+Local server-originated bans, their RCON dump, startup chat and health remain
 available. Auth ban hooks independently reread the current cvars even before the next frame.
 An already-sent request or already-dispatched native effect cannot be undone.
 

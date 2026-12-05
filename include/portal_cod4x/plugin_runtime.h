@@ -182,6 +182,7 @@ private:
         std::uint64_t IpRevision = 0;
         std::int64_t ConnectedAtUnixSeconds = 0;
         bool GuidOnlyEvaluationQueued = false;
+        bool PortalAdmissionSuppressed = false;
         std::string LastRulesEvaluationIp;
     };
 

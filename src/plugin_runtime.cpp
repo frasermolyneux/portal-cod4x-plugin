@@ -961,7 +961,7 @@ void PluginRuntime::Shutdown(ICod4xHost& host)
 
 void PluginRuntime::HandlePlayerConnect(ICod4xHost& host, int slot, std::string_view ipAddress)
 {
-    RefreshEndpointGuard(host);
+    const bool endpointAllowed = RefreshEndpointGuard(host);
     if (!loadedConfig.has_value() || slot < 0)
     {
         return;
@@ -986,6 +986,7 @@ void PluginRuntime::HandlePlayerConnect(ICod4xHost& host, int slot, std::string_
     {
         playerState.ConnectionGeneration = ++nextConnectionGeneration;
         playerState.ConnectionId = GenerateMessageId();
+        playerState.PortalAdmissionSuppressed = !endpointAllowed;
     }
 
     // Only overwrite a previously captured IP when we have a real address for this slot.
@@ -999,6 +1000,11 @@ void PluginRuntime::HandlePlayerConnect(ICod4xHost& host, int slot, std::string_
         if (newlyResolved)
         {
             ++playerState.IpRevision;
+            if (!endpointAllowed)
+            {
+                playerState.LastRulesEvaluationIp = normalizedIp;
+                playerState.GuidOnlyEvaluationQueued = true;
+            }
         }
         const auto liveId = host.GetPlayerId(slot);
         if (newlyResolved && !playerState.PlayerGuid.empty() && liveId != 0 &&
@@ -1043,6 +1049,14 @@ void PluginRuntime::HandlePlayerConnected(ICod4xHost& host, int slot)
 
     if (!IsIngestConfigured())
     {
+        if (!IsPortalEndpointAllowed())
+        {
+            auto& state = connectedPlayers[slot];
+            if (state.ConnectedObservationId.empty())
+            {
+                state.PortalAdmissionSuppressed = true;
+            }
+        }
         return;
     }
 
@@ -1104,6 +1118,11 @@ void PluginRuntime::HandlePlayerConnected(ICod4xHost& host, int slot)
     if (playerState.ConnectedAtUnixSeconds == 0)
     {
         playerState.ConnectedAtUnixSeconds = nowUnixSeconds;
+    }
+
+    if (playerState.PortalAdmissionSuppressed)
+    {
+        return;
     }
 
     std::string playtimeFields;
@@ -2036,12 +2055,6 @@ void PluginRuntime::CancelPortalWork(ICod4xHost& host)
     activeBanFetchSkipEntries = 0;
     pendingRulesEvaluations.clear();
     pendingRulesPolls.clear();
-    connectEmittedGuids.clear();
-    for (auto& [slot, player] : connectedPlayers)
-    {
-        player.GuidOnlyEvaluationQueued = false;
-        player.LastRulesEvaluationIp.clear();
-    }
 }
 
 void PluginRuntime::AdvanceIngest(ICod4xHost& host, std::int64_t nowUnixSeconds)
