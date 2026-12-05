@@ -55,6 +55,7 @@ public:
     std::int64_t CurrentSubsecondTicks = 0;
     bool ExecuteServerCommandSucceeds = true;
     bool HoldRulesOutcome = false;
+    bool RedirectResponse = false;
     int OpenRequests = 0;
     std::function<portal_cod4x::HttpResponse(const RequestRecord&)> ResponseFactory;
     std::function<void(int)> OnDrop;
@@ -147,6 +148,7 @@ public:
         }
 
         response = pending->Response;
+        response.DirectPost = !RedirectResponse;
         return portal_cod4x::HttpRequestStatus::Completed;
     }
 
@@ -4714,6 +4716,8 @@ void Runtime_CredentialReceiptRequiresAcceptedCurrentRequest()
             "\",\"rotationId\":\"" + rotationId + "\",\"keySha256\":\"" + key + "\"}}";
     };
     const std::string good = body(server, "cod4x-server-" + server, rotation, digest);
+    const std::string inner = good.substr(std::string("{\"credentialReceipt\":").size(),
+        good.size() - std::string("{\"credentialReceipt\":").size() - 1);
     struct Scenario { int Status; std::string Body; bool Accepted; };
     const std::vector<Scenario> cases = {
         {202, good, true},
@@ -4727,7 +4731,8 @@ void Runtime_CredentialReceiptRequiresAcceptedCurrentRequest()
         {202, body(server, "cod4x-server-" + server, "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee", digest), false},
         {202, body(server, "cod4x-server-" + server, rotation, std::string(64, 'A')), false},
         {202, body(server, "cod4x-server-" + server, rotation, std::string(63, 'a')), false},
-        {202, "{\"credentialReceipt\":{},\"credentialReceipt\":" + good + "}", false}
+        {202, "{\"credentialReceipt\":{},\"credentialReceipt\":" + inner + "}", false},
+        {202, "{\"credentialReceipt\":" + inner + ",\"credentialReceipt\":{}}", false}
     };
 
     for (std::size_t i = 0; i < cases.size(); ++i)
@@ -4783,7 +4788,7 @@ void Runtime_CredentialReceiptRequiresAcceptedCurrentRequest()
 void Runtime_CredentialReceiptRejectsInvalidConfigAndGuardTransitions()
 {
     const std::string rotation = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-    for (int scenario = 0; scenario < 5; ++scenario)
+    for (int scenario = 0; scenario < 6; ++scenario)
     {
         const auto config = WriteRuntimeConfig("credential-config-" + std::to_string(scenario), std::nullopt,
             scenario == 0 ? "" : scenario == 1 ? ",\"credentialRotationId\":\"invalid\\r\\nheader\"" :
@@ -4807,6 +4812,7 @@ void Runtime_CredentialReceiptRejectsInvalidConfigAndGuardTransitions()
         ConfigureTestPlayer(host);
         host.CvarValues["net_ip"] = "192.0.2.10";
         host.CvarValues["net_port"] = "28960";
+        host.RedirectResponse = scenario == 5;
         const std::string good = "{\"credentialReceipt\":{\"protocolVersion\":1,"
             "\"gameServerId\":\"11111111-2222-3333-4444-555555555555\","
             "\"subscriptionId\":\"cod4x-server-11111111-2222-3333-4444-555555555555\","
@@ -4836,7 +4842,7 @@ void Runtime_CredentialReceiptRejectsInvalidConfigAndGuardTransitions()
         if (scenario == 2) Assert(has("credentialReceiptError=credential receipt requires HTTPS"), "Insecure proof must be diagnosed");
         if (scenario == 4) Assert(has("credentialReceiptError=credential receipt request headers exceed"),
             "Oversize host headers must be diagnosed rather than producing a false receipt");
-        if (scenario != 3)
+        if (scenario != 3 && scenario != 5)
         {
             const auto request = std::find_if(host.Requests.begin(), host.Requests.end(), [](const auto& entry) {
                 return entry.Url.ends_with("/events/player-connected");

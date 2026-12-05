@@ -2323,7 +2323,7 @@ bool PluginRuntime::StartIngestBatchRequest(ICod4xHost& host, std::int64_t nowUn
 
 void PluginRuntime::RecordCredentialReceipt(const HttpResponse& response)
 {
-    if (response.StatusCode != 202 || !loadedConfig || loadedConfig->CredentialRotationId.empty() ||
+    if (response.StatusCode != 202 || !response.DirectPost || !loadedConfig || loadedConfig->CredentialRotationId.empty() ||
         !credentialReceiptError.empty() || !loadedConfig->IngestBaseUrl.starts_with("https://"))
     {
         return;

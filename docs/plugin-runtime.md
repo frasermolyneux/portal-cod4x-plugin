@@ -81,7 +81,12 @@ subscription and newly rotated key; do not infer rotation success from an Agent 
 from an old receipt. The endpoint guard status must be checked separately.
 
 Missing rotation ID remains compatible and sends no extra header. Missing/invalid receipt,
-network failure, an insecure HTTP URL or a blocked guard cannot prove rotation. The
+network failure, an insecure HTTP URL, a redirect or a blocked guard cannot prove rotation.
+The host adapter detects the reference CoD4x implementation rebuilding a redirect as a
+GET before sending it; this relies on that host behavior, not a standardized redirect
+metadata API. Other host implementations need the same observable behavior for this
+proof mechanism to be safe.
+The
 reference CoD4x host limits the combined content-length and custom headers to 511 bytes;
 if the rotation header would exceed that limit the plugin omits it and reports an error.
 The next normal server-status event can take at least 60 seconds; outages can delay proof

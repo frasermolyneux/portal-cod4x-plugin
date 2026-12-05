@@ -21,6 +21,7 @@ struct HttpResponse
 {
     int StatusCode = 0;
     std::string Body;
+    bool DirectPost = false;
 };
 
 // Opaque handle representing a single in-flight, non-blocking HTTP request.

@@ -48,6 +48,7 @@ constexpr PluginCommandRegistration kPluginCommandRegistrations[] = {
 };
 
 std::unordered_map<const ftRequest_t*, std::int64_t> g_pendingIngestLogDeadlineByRequest;
+std::unordered_map<const ftRequest_t*, bool> g_postRedirects;
 
 void RegisterPluginCommands()
 {
@@ -202,6 +203,10 @@ public:
             static_cast<int>(payloadBody.size()),
             payloadHeaders.empty() ? nullptr : payloadHeaders.c_str());
 
+        if (request != nullptr && method == "POST")
+        {
+            g_postRedirects.emplace(request, false);
+        }
         // Plugin_HTTP_MakeHttpRequest copies the payload into the request object before
         // returning, so the local body/header buffers do not need to outlive this call.
         return static_cast<portal_cod4x::HttpRequestHandle>(request);
@@ -218,6 +223,14 @@ public:
         }
 
         const int transferResult = Plugin_HTTP_SendReceiveData(request);
+        const auto post = g_postRedirects.find(request);
+        // The reference host rebuilds redirects as GET and returns before sending them.
+        if (post != g_postRedirects.end() && request->sendmsg.data != nullptr &&
+            request->sendmsg.cursize >= 4 &&
+            std::memcmp(request->sendmsg.data, "GET ", 4) == 0)
+        {
+            post->second = true;
+        }
         if (transferResult == 0)
         {
             const bool debugLoggingEnabled =
@@ -254,6 +267,7 @@ public:
 
         response = portal_cod4x::HttpResponse{};
         response.StatusCode = request->code;
+        response.DirectPost = post != g_postRedirects.end() && !post->second;
 
         if (request->extrecvmsg != nullptr && request->extrecvmsg->data != nullptr)
         {
@@ -279,6 +293,7 @@ public:
     void EndHttpRequest(portal_cod4x::HttpRequestHandle handle) override
     {
         auto* request = static_cast<ftRequest_t*>(handle);
+        g_postRedirects.erase(request);
         if (request != nullptr)
         {
             g_pendingIngestLogDeadlineByRequest.erase(request);
