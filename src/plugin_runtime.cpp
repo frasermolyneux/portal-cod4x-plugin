@@ -1565,6 +1565,10 @@ void PluginRuntime::HandleServerExited(ICod4xHost& host)
     for (auto& [slot, state] : connectedPlayers)
     {
         const auto liveId = host.GetPlayerId(slot);
+        if (state.PlayerGuid.empty() && state.PortalAdmissionSuppressed && liveId != 0)
+        {
+            state.PlayerGuid = std::to_string(liveId);
+        }
         if (!state.PlayerGuid.empty() && (liveId == 0 || state.PlayerGuid == std::to_string(liveId)))
         {
             stillConnected.insert(state.PlayerGuid);
@@ -2726,6 +2730,12 @@ void PluginRuntime::FlushServerStatusSnapshot(ICod4xHost& host, std::int64_t now
         if (!state.PlayerGuid.empty() && state.PlayerGuid != currentGuid)
         {
             state = ConnectedPlayerState{};
+        }
+
+        const auto prior = playersAtLevelExit.find(slot);
+        if (prior != playersAtLevelExit.end() && prior->second.PlayerGuid == currentGuid)
+        {
+            state.PortalAdmissionSuppressed = state.PortalAdmissionSuppressed || prior->second.PortalAdmissionSuppressed;
         }
 
         state.SlotId = slot;

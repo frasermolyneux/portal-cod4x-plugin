@@ -3413,6 +3413,44 @@ void Runtime_EndpointGuardPreservesAdmissionAndCancelsReentrantCompletion()
     RemoveTestConfig(config);
 }
 
+void Runtime_EndpointGuardKeepsSuppressionAcrossMapSnapshotOrdering()
+{
+    for (const bool authorizeBeforeExit : {false, true})
+    {
+        const auto config = WriteRuntimeConfig("endpoint-map-suppression", std::nullopt, kEndpointGuardFields);
+        FakeHost host;
+        ConfigureTestPlayer(host);
+        ConfigureGuardedEndpoint(host);
+        host.CvarValues["net_port"] = "28961";
+        portal_cod4x::PluginRuntime runtime(config.string());
+        runtime.Initialize(host, "0.4.0");
+        runtime.HandlePlayerConnect(host, 2, "198.51.100.10");
+        if (authorizeBeforeExit)
+        {
+            runtime.HandleClientAuthorized(host);
+        }
+        else
+        {
+            runtime.HandlePlayerConnected(host, 2);
+        }
+        runtime.HandleServerExited(host);
+        ConfigureGuardedEndpoint(host);
+        host.CurrentTime += 61;
+        runtime.Tick(host);
+        runtime.HandlePlayerConnected(host, 2);
+        runtime.HandleClientAuthorized(host);
+        TickFrames(runtime, host);
+        Assert(std::any_of(host.Requests.begin(), host.Requests.end(), [](const auto& request) {
+            return request.Url.ends_with("/events/server-status");
+        }), "Recovery must still publish the current live roster");
+        Assert(std::none_of(host.Requests.begin(), host.Requests.end(), [](const auto& request) {
+            return request.Url.ends_with("/events/player-connected") || request.Url.ends_with("/rules/evaluate");
+        }), "Snapshot before enter-world must not erase the same player's blocked admission marker");
+        runtime.Shutdown(host);
+        RemoveTestConfig(config);
+    }
+}
+
 void Runtime_RulesTriggerCapabilitiesAndNativeEffects()
 {
     const auto config = WriteRuntimeConfig("rules-native", "^4[Local Only]^7");
@@ -4674,6 +4712,7 @@ int main()
     Runtime_EndpointGuardDoesNotReplayAuthorizationWhileBlocked();
     Runtime_EndpointGuardDisconnectRetiresConnectionDuringLockout();
     Runtime_EndpointGuardPreservesAdmissionAndCancelsReentrantCompletion();
+    Runtime_EndpointGuardKeepsSuppressionAcrossMapSnapshotOrdering();
     Runtime_SteamBanMatchingPreservesPlayerIdOwnership();
     Runtime_SteamBanExpiryAndPaginationRetainIndependentAssociations();
     Runtime_SteamBanRefreshHandlesMissingAndInvalidIdentities();
