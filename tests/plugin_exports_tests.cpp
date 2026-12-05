@@ -41,7 +41,7 @@ std::uint64_t g_player_id = 76561198000000001ULL;
 std::uint64_t g_player_steam_id = 76561198000000001ULL;
 std::string g_active_bans_response;
 std::string g_receipt_response;
-bool g_receipt_redirect = false;
+int g_receipt_mode = 0;
 bool g_receipt_header_sent = false;
 int g_command_invoker_slot = 0;
 
@@ -136,6 +136,12 @@ extern "C" ftRequest_t* COD4X_CALL Plugin_HTTP_MakeHttpRequest(
         request->extrecvmsg = new msg_t{};
         request->extrecvmsg->data = reinterpret_cast<byte*>(g_receipt_response.data());
         request->extrecvmsg->cursize = static_cast<int>(g_receipt_response.size());
+        if (g_receipt_mode == 2)
+        {
+            static char pendingPost[] = "POST /events HTTP/1.1\r\n";
+            request->sendmsg.data = reinterpret_cast<byte*>(pendingPost);
+            request->sendmsg.cursize = sizeof(pendingPost) - 1;
+        }
         return request;
     }
     if (!g_receipt_response.empty() && url != nullptr &&
@@ -160,7 +166,7 @@ extern "C" ftRequest_t* COD4X_CALL Plugin_HTTP_MakeHttpRequest(
 
 extern "C" int COD4X_CALL Plugin_HTTP_SendReceiveData(ftRequest_t* request)
 {
-    if (request && request->stage == 100 && g_receipt_redirect)
+    if (request && request->stage == 100 && g_receipt_mode != 0)
     {
         static char redirect[] = "GET /redirected HTTP/1.1\r\n";
         request->sendmsg.data = reinterpret_cast<byte*>(redirect);
@@ -694,7 +700,7 @@ int main()
         "\"subscriptionId\":\"cod4x-server-11111111-2222-3333-4444-555555555555\","
         "\"rotationId\":\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\",\"keySha256\":\"" +
         std::string(64, 'a') + "\"}}";
-    for (int redirected = 0; redirected < 2; ++redirected)
+    for (int mode = 0; mode < 3; ++mode)
     {
         {
             std::ofstream config(configPath);
@@ -704,9 +710,9 @@ int main()
                 "\"gameType\":\"CallOfDuty4x\","
                 "\"credentialRotationId\":\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\"}";
         }
-        g_receipt_redirect = redirected != 0;
+        g_receipt_mode = mode;
         g_receipt_header_sent = false;
-        g_player_id = 2000 + redirected;
+        g_player_id = 2000 + mode;
         g_player_steam_id = 0;
         AssertTrue(OnInit() == 0, "Receipt export runtime must initialize.");
         OnPlayerConnect(0, &playerAddress, nullptr, nullptr, 0, nullptr, 0);
@@ -718,10 +724,10 @@ int main()
         AssertTrue(health != g_registered_commands.end(), "Receipt health command must exist.");
         g_command_invoker_slot = -1;
         health->Handler();
-        const std::string expected = redirected ? "credentialReceiptVerified=false" : "credentialReceiptVerified=true";
+        const std::string expected = mode == 1 ? "credentialReceiptVerified=false" : "credentialReceiptVerified=true";
         AssertTrue(g_receipt_header_sent && std::any_of(g_logs.begin(), g_logs.end(), [&](const auto& line) {
             return line.find(expected) != std::string::npos;
-        }), "Only an unredirected POST may produce receipt proof in the real host adapter.");
+        }), "Redirects must not produce proof, but partial POST writes must not be mistaken for redirects.");
         OnTerminate();
     }
     std::filesystem::remove(configPath);

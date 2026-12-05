@@ -222,10 +222,11 @@ public:
             return portal_cod4x::HttpRequestStatus::Failed;
         }
 
+        const bool sendBufferWasEmpty = request->sendmsg.cursize == 0;
         const int transferResult = Plugin_HTTP_SendReceiveData(request);
         const auto post = g_postRedirects.find(request);
-        // The reference host rebuilds redirects as GET and returns before sending them.
-        if (post != g_postRedirects.end() && request->sendmsg.data != nullptr &&
+        // The reference host receives redirects only after sending the original request.
+        if (post != g_postRedirects.end() && sendBufferWasEmpty && request->sendmsg.data != nullptr &&
             request->sendmsg.cursize >= 4 &&
             std::memcmp(request->sendmsg.data, "GET ", 4) == 0)
         {
