@@ -21,7 +21,6 @@ struct HttpResponse
 {
     int StatusCode = 0;
     std::string Body;
-    bool DirectPost = false;
 };
 
 // Opaque handle representing a single in-flight, non-blocking HTTP request.
@@ -109,7 +108,8 @@ public:
 
     explicit PluginRuntime(std::string configPath = std::string(kDefaultConfigFilePath),
         std::function<std::int64_t()> utcClock = {},
-        std::function<std::int64_t()> utcTicksClock = {});
+        std::function<std::int64_t()> utcTicksClock = {},
+        std::function<std::optional<std::string>()> credentialNonceGenerator = {});
 
     int Initialize(ICod4xHost& host, std::string_view version, std::string_view prefix = kDefaultBotPrefix);
     void Shutdown(ICod4xHost& host);
@@ -176,7 +176,8 @@ private:
         std::string ServerId;
         std::string SubscriptionId;
         std::string RotationId;
-        std::string KeySha256;
+        std::string Nonce;
+        std::string Mac;
     };
 
     struct ConnectedPlayerState
@@ -273,6 +274,7 @@ private:
     std::string agentNameConfigPath;
     std::function<std::int64_t()> utcClock;
     std::function<std::int64_t()> utcTicksClock;
+    std::function<std::optional<std::string>()> credentialNonceGenerator;
     std::string pluginVersion = "0.0.0-unknown";
     std::string chatPrefix = std::string(kDefaultBotPrefix);
     std::string fallbackChatPrefix = std::string(kDefaultBotPrefix);
@@ -294,6 +296,7 @@ private:
     std::string observedListenPort;
     std::optional<CredentialReceipt> credentialReceipt;
     std::string credentialReceiptError;
+    std::string activeCredentialNonce;
 
     IngestStage ingestStage = IngestStage::Idle;
     HttpRequestHandle ingestRequest = nullptr;

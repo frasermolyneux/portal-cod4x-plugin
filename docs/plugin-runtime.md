@@ -58,37 +58,48 @@ requires regenerating the runtime config and a user-managed plugin/server reload
 
 For a pending rotation the Agent may write `credentialRotationId`, a canonical lowercase
 D-format UUID, to the main config with the replacement key. The loaded plugin sends it
-as `X-Portal-Credential-Rotation-Id` on its ordinary ingest event requests. It does not
+as `X-Portal-Credential-Rotation-Id`, together with a fresh per-request
+`X-Portal-Credential-Nonce`, on its ordinary ingest event requests. It does not
 reload credentials or this ID from disk: the user must reload the plugin. A malformed
 ID is reported as `credentialReceiptError` and cannot produce proof; it does not stop
 otherwise valid legacy Portal traffic.
 
-On an HTTPS request accepted with HTTP 202, the plugin accepts only a bounded JSON
-`credentialReceipt` version 1 whose canonical server, dedicated subscription ID
-`cod4x-server-<server UUID>`, rotation ID and 64 lowercase-hex `keySha256` match the
-loaded operation and expected format. APIM derives the key fingerprint from the actual
-authenticated key; the Agent must independently compare it with the freshly rotated key's
-SHA-256 before retiring the previous key. This is not a signature or protection from a
-compromised gateway. No key is included in the health report or logs.
+On an HTTPS request returning HTTP 202, the plugin accepts only a bounded JSON
+`credentialReceipt` version 2 whose canonical server, dedicated subscription ID
+`cod4x-server-<server UUID>`, rotation ID and nonce match the loaded operation and
+current request, with a 64-lowercase-hex `receiptMac`. APIM computes that MAC only
+after accepting the whole batch. The Agent must independently verify it with HMAC-SHA256
+using the staged key's UTF-8 bytes over the UTF-8 message below, with no trailing newline:
 
-`portalpluginhealth` provides `credentialReceiptVerified` and `credentialReceiptVersion`;
-when verified it also provides `credentialReceiptServerId`, `credentialReceiptSubscriptionId`,
-`credentialReceiptRotationId`, and `credentialReceiptKeySha256` on separate lines.
-Missing fields or `credentialReceiptVerified=false` mean no proof. Proof is held in memory
+```text
+portal-cod4x-credential-receipt:v2
+<gameServerId>
+<subscriptionId>
+<rotationId>
+<nonce>
+```
+
+The plugin checks structure and correlation, not the MAC. Shared-key proof is not a
+gateway-exclusive signature or protection from a compromised key holder. No key is
+included in the health report or logs.
+
+`portalpluginhealth` provides `credentialReceiptPresent` and `credentialReceiptVersion`;
+when present it also provides `credentialReceiptServerId`, `credentialReceiptSubscriptionId`,
+`credentialReceiptRotationId`, `credentialReceiptNonce` and `credentialReceiptMac` on
+separate lines. Missing fields or `credentialReceiptPresent=false` mean no receipt.
+Presence alone is not proof: the Agent must verify the MAC. The receipt is held in memory
 only, reset on reload/config load or endpoint-guard loss, and obtained again only from a
 successful request after recovery. Compare the receipt with the current operation, server,
 subscription and newly rotated key; do not infer rotation success from an Agent probe or
 from an old receipt. The endpoint guard status must be checked separately.
 
 Missing rotation ID remains compatible and sends no extra header. Missing/invalid receipt,
-network failure, an insecure HTTP URL, a redirect or a blocked guard cannot prove rotation.
-The host adapter detects the reference CoD4x implementation rebuilding a redirect as a
-GET before sending it; this relies on that host behavior, not a standardized redirect
-metadata API. Other host implementations need the same observable behavior for this
-proof mechanism to be safe.
-The
-reference CoD4x host limits the combined content-length and custom headers to 511 bytes;
-if the rotation header would exceed that limit the plugin omits it and reports an error.
+network failure, an insecure HTTP URL or a blocked guard cannot prove rotation. The
+nonce uses Windows BCrypt or Linux `getrandom` without blocking; if secure entropy is
+unavailable, the plugin reports an error and sends neither correlation header. The
+reference CoD4x host limits the combined content-length and custom headers to 511 bytes,
+and its full request header to 1023 bytes. If either budget could be exceeded, the plugin
+omits both correlation headers and reports an error.
 The next normal server-status event can take at least 60 seconds; outages can delay proof
 indefinitely, so retain the old key until the Agent obtains matching proof.
 

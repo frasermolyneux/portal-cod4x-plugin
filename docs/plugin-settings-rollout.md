@@ -51,7 +51,7 @@ and memory-only gateway acceptance receipts described in
 [plugin runtime](plugin-runtime.md#credential-rotation-receipt-05-and-later). Older
 plugins ignore the field and cannot provide receipt proof. The Agent must wait across
 ticks for an exact loaded-plugin receipt matching the rotation, server, dedicated
-subscription and replacement-key fingerprint before invalidating the old key. Neither
+subscription, nonce and replacement-key MAC before invalidating the old key. Neither
 writing the config nor an Agent-originated request proves that the game plugin loaded
 the replacement. The user controls plugin installation and reload.
 

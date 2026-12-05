@@ -130,6 +130,15 @@ extern "C" ftRequest_t* COD4X_CALL Plugin_HTTP_MakeHttpRequest(
     {
         g_receipt_header_sent = headers != nullptr &&
             std::string_view(headers).find("X-Portal-Credential-Rotation-Id: ") != std::string_view::npos;
+        const std::string_view nonceHeader = "X-Portal-Credential-Nonce: ";
+        const auto headerText = std::string_view(headers ? headers : "");
+        const auto nonceStart = headerText.find(nonceHeader);
+        const auto receiptNonce = g_receipt_response.find("\"nonce\":\"");
+        if (nonceStart != std::string_view::npos && receiptNonce != std::string::npos)
+        {
+            g_receipt_response.replace(receiptNonce + std::strlen("\"nonce\":\""), 36,
+                headerText.substr(nonceStart + nonceHeader.size(), 36));
+        }
         auto* request = new ftRequest_t{};
         request->stage = 100;
         request->code = 202;
@@ -695,10 +704,11 @@ int main()
     AssertTrue(authenticatedRejectMessage[0] == '\0', "Null client must not promote pending Steam identity.");
     OnTerminate();
     g_active_bans_response.clear();
-    g_receipt_response = "{\"credentialReceipt\":{\"protocolVersion\":1,"
+    g_receipt_response = "{\"credentialReceipt\":{\"protocolVersion\":2,"
         "\"gameServerId\":\"11111111-2222-3333-4444-555555555555\","
         "\"subscriptionId\":\"cod4x-server-11111111-2222-3333-4444-555555555555\","
-        "\"rotationId\":\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\",\"keySha256\":\"" +
+        "\"rotationId\":\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\","
+        "\"nonce\":\"00000000-0000-0000-0000-000000000000\",\"receiptMac\":\"" +
         std::string(64, 'a') + "\"}}";
     for (int mode = 0; mode < 3; ++mode)
     {
@@ -724,10 +734,10 @@ int main()
         AssertTrue(health != g_registered_commands.end(), "Receipt health command must exist.");
         g_command_invoker_slot = -1;
         health->Handler();
-        const std::string expected = mode == 1 ? "credentialReceiptVerified=false" : "credentialReceiptVerified=true";
+        const std::string expected = "credentialReceiptPresent=true";
         AssertTrue(g_receipt_header_sent && std::any_of(g_logs.begin(), g_logs.end(), [&](const auto& line) {
             return line.find(expected) != std::string::npos;
-        }), "Redirects must not produce proof, but partial POST writes must not be mistaken for redirects.");
+        }), "The adapter must expose only a structurally valid, current-nonce receipt for Agent MAC verification.");
         OnTerminate();
     }
     std::filesystem::remove(configPath);

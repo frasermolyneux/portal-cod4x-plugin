@@ -55,7 +55,6 @@ public:
     std::int64_t CurrentSubsecondTicks = 0;
     bool ExecuteServerCommandSucceeds = true;
     bool HoldRulesOutcome = false;
-    bool RedirectResponse = false;
     int OpenRequests = 0;
     std::function<portal_cod4x::HttpResponse(const RequestRecord&)> ResponseFactory;
     std::function<void(int)> OnDrop;
@@ -148,7 +147,6 @@ public:
         }
 
         response = pending->Response;
-        response.DirectPost = !RedirectResponse;
         return portal_cod4x::HttpRequestStatus::Completed;
     }
 
@@ -4708,14 +4706,16 @@ void Runtime_CredentialReceiptRequiresAcceptedCurrentRequest()
 {
     const std::string server = "11111111-2222-3333-4444-555555555555";
     const std::string rotation = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-    const std::string digest(64, 'a');
+    const std::string nonce = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const std::string mac(64, 'a');
     const auto body = [&](std::string serverId, std::string subscription, std::string rotationId,
-                          std::string key, std::string version = "1") {
+                          std::string requestNonce, std::string receiptMac, std::string version = "2") {
         return "{\"credentialReceipt\":{\"protocolVersion\":" + version +
             ",\"gameServerId\":\"" + serverId + "\",\"subscriptionId\":\"" + subscription +
-            "\",\"rotationId\":\"" + rotationId + "\",\"keySha256\":\"" + key + "\"}}";
+            "\",\"rotationId\":\"" + rotationId + "\",\"nonce\":\"" + requestNonce +
+            "\",\"receiptMac\":\"" + receiptMac + "\"}}";
     };
-    const std::string good = body(server, "cod4x-server-" + server, rotation, digest);
+    const std::string good = body(server, "cod4x-server-" + server, rotation, nonce, mac);
     const std::string inner = good.substr(std::string("{\"credentialReceipt\":").size(),
         good.size() - std::string("{\"credentialReceipt\":").size() - 1);
     struct Scenario { int Status; std::string Body; bool Accepted; };
@@ -4725,12 +4725,13 @@ void Runtime_CredentialReceiptRequiresAcceptedCurrentRequest()
         {401, good, false},
         {202, "", false},
         {202, good + std::string(4096, ' '), false},
-        {202, body(server, "cod4x-server-" + server, rotation, digest, "2"), false},
-        {202, body("21111111-2222-3333-4444-555555555555", "cod4x-server-" + server, rotation, digest), false},
-        {202, body(server, "shared", rotation, digest), false},
-        {202, body(server, "cod4x-server-" + server, "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee", digest), false},
-        {202, body(server, "cod4x-server-" + server, rotation, std::string(64, 'A')), false},
-        {202, body(server, "cod4x-server-" + server, rotation, std::string(63, 'a')), false},
+        {202, body(server, "cod4x-server-" + server, rotation, nonce, mac, "1"), false},
+        {202, body("21111111-2222-3333-4444-555555555555", "cod4x-server-" + server, rotation, nonce, mac), false},
+        {202, body(server, "shared", rotation, nonce, mac), false},
+        {202, body(server, "cod4x-server-" + server, "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee", nonce, mac), false},
+        {202, body(server, "cod4x-server-" + server, rotation, rotation, mac), false},
+        {202, body(server, "cod4x-server-" + server, rotation, nonce, std::string(64, 'A')), false},
+        {202, body(server, "cod4x-server-" + server, rotation, nonce, std::string(63, 'a')), false},
         {202, "{\"credentialReceipt\":{},\"credentialReceipt\":" + inner + "}", false},
         {202, "{\"credentialReceipt\":" + inner + ",\"credentialReceipt\":{}}", false}
     };
@@ -4745,7 +4746,7 @@ void Runtime_CredentialReceiptRequiresAcceptedCurrentRequest()
         host.CvarValues["net_ip"] = "192.0.2.10";
         host.CvarValues["net_port"] = "28960";
         host.Responses["POST https://example.test/ingest/events/player-connected"] = {cases[i].Status, cases[i].Body};
-        portal_cod4x::PluginRuntime runtime(config.string());
+        portal_cod4x::PluginRuntime runtime(config.string(), {}, {}, [nonce] { return std::optional(nonce); });
         runtime.Initialize(host, "0.5.0");
         runtime.HandlePlayerConnect(host, 2, "198.51.100.10");
         runtime.HandlePlayerConnected(host, 2);
@@ -4754,7 +4755,8 @@ void Runtime_CredentialReceiptRequiresAcceptedCurrentRequest()
             return entry.Url.ends_with("/events/player-connected");
         });
         Assert(request != host.Requests.end() &&
-            request->Headers.find("X-Portal-Credential-Rotation-Id: " + rotation + "\r\n") != std::string::npos,
+            request->Headers.find("X-Portal-Credential-Rotation-Id: " + rotation + "\r\n") != std::string::npos &&
+            request->Headers.find("X-Portal-Credential-Nonce: " + nonce + "\r\n") != std::string::npos,
             "Each eligible ingest request must carry its loaded operation ID");
         host.Logs.clear();
         runtime.HandlePortalPluginHealthCommand(host, -1);
@@ -4763,22 +4765,23 @@ void Runtime_CredentialReceiptRequiresAcceptedCurrentRequest()
                 return line.find(value) != std::string::npos;
             });
         };
-        Assert(has(std::string("credentialReceiptVerified=") + (cases[i].Accepted ? "true" : "false")),
-            "Only a valid 202 receipt for this server, subscription and rotation can prove acceptance");
+        Assert(has(std::string("credentialReceiptPresent=") + (cases[i].Accepted ? "true" : "false")),
+            "Only a structurally valid 202 receipt for this server, subscription and rotation can be presented");
         if (cases[i].Accepted)
         {
             Assert(has("credentialReceiptServerId=" + server) &&
                 has("credentialReceiptSubscriptionId=cod4x-server-" + server) &&
                 has("credentialReceiptRotationId=" + rotation) &&
-                has("credentialReceiptKeySha256=" + digest), "Health must expose complete receipt fields");
+                has("credentialReceiptNonce=" + nonce) &&
+                has("credentialReceiptMac=" + mac), "Health must expose complete receipt fields");
             host.CvarValues["net_ip"] = "192.0.2.11";
             host.Logs.clear();
             runtime.HandlePortalPluginHealthCommand(host, -1);
-            Assert(has("credentialReceiptVerified=false"), "Losing the endpoint guard must clear retained proof");
+            Assert(has("credentialReceiptPresent=false"), "Losing the endpoint guard must clear retained proof");
             host.CvarValues["net_ip"] = "192.0.2.10";
             host.Logs.clear();
             runtime.HandlePortalPluginHealthCommand(host, -1);
-            Assert(has("credentialReceiptVerified=false"), "Restoring the guard must not resurrect stale proof");
+            Assert(has("credentialReceiptPresent=false"), "Restoring the guard must not resurrect stale proof");
         }
         runtime.Shutdown(host);
         RemoveTestConfig(config);
@@ -4788,7 +4791,7 @@ void Runtime_CredentialReceiptRequiresAcceptedCurrentRequest()
 void Runtime_CredentialReceiptRejectsInvalidConfigAndGuardTransitions()
 {
     const std::string rotation = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-    for (int scenario = 0; scenario < 6; ++scenario)
+    for (int scenario = 0; scenario < 5; ++scenario)
     {
         const auto config = WriteRuntimeConfig("credential-config-" + std::to_string(scenario), std::nullopt,
             scenario == 0 ? "" : scenario == 1 ? ",\"credentialRotationId\":\"invalid\\r\\nheader\"" :
@@ -4812,14 +4815,15 @@ void Runtime_CredentialReceiptRejectsInvalidConfigAndGuardTransitions()
         ConfigureTestPlayer(host);
         host.CvarValues["net_ip"] = "192.0.2.10";
         host.CvarValues["net_port"] = "28960";
-        host.RedirectResponse = scenario == 5;
-        const std::string good = "{\"credentialReceipt\":{\"protocolVersion\":1,"
+        const std::string good = "{\"credentialReceipt\":{\"protocolVersion\":2,"
             "\"gameServerId\":\"11111111-2222-3333-4444-555555555555\","
             "\"subscriptionId\":\"cod4x-server-11111111-2222-3333-4444-555555555555\","
-            "\"rotationId\":\"" + rotation + "\",\"keySha256\":\"" + std::string(64, 'a') + "\"}}";
+            "\"rotationId\":\"" + rotation + "\",\"nonce\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\","
+            "\"receiptMac\":\"" + std::string(64, 'a') + "\"}}";
         host.Responses["POST https://example.test/ingest/events/player-connected"] = {202, good};
         host.Responses["POST http://example.test/ingest/events/player-connected"] = {202, good};
-        portal_cod4x::PluginRuntime runtime(config.string());
+        portal_cod4x::PluginRuntime runtime(config.string(), {}, {},
+            [] { return std::optional<std::string>("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"); });
         runtime.Initialize(host, "0.5.0");
         runtime.HandlePlayerConnect(host, 2, "198.51.100.10");
         runtime.HandlePlayerConnected(host, 2);
@@ -4837,12 +4841,12 @@ void Runtime_CredentialReceiptRejectsInvalidConfigAndGuardTransitions()
                 return line.find(value) != std::string::npos;
             });
         };
-        Assert(has("credentialReceiptVerified=false"), "Legacy, malformed, insecure and blocked requests cannot prove rotation");
+        Assert(has("credentialReceiptPresent=false"), "Legacy, malformed, insecure and blocked requests cannot prove rotation");
         if (scenario == 1) Assert(has("credentialReceiptError=credentialRotationId"), "Malformed rotation ID must be visible");
         if (scenario == 2) Assert(has("credentialReceiptError=credential receipt requires HTTPS"), "Insecure proof must be diagnosed");
         if (scenario == 4) Assert(has("credentialReceiptError=credential receipt request headers exceed"),
             "Oversize host headers must be diagnosed rather than producing a false receipt");
-        if (scenario != 3 && scenario != 5)
+        if (scenario != 3)
         {
             const auto request = std::find_if(host.Requests.begin(), host.Requests.end(), [](const auto& entry) {
                 return entry.Url.ends_with("/events/player-connected");
@@ -4894,10 +4898,110 @@ void Runtime_CredentialReceiptRespectsHostHeaderBudget()
     Assert(over.Headers.find("X-Portal-Credential-Rotation-Id: ") == std::string::npos,
         "A header block one byte over the host limit must not send a truncated rotation ID");
 }
+
+void Runtime_CredentialReceiptRequiresFreshSecureNonce()
+{
+    const std::string rotation = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    for (bool unavailable : {false, true})
+    {
+        const auto config = WriteRuntimeConfig(unavailable ? "nonce-unavailable" : "nonce-fresh", std::nullopt,
+            ",\"credentialRotationId\":\"" + rotation + "\"");
+        FakeHost host;
+        ConfigureTestPlayer(host);
+        std::function<std::optional<std::string>()> generator;
+        if (unavailable) generator = [] { return std::optional<std::string>{}; };
+        portal_cod4x::PluginRuntime runtime(config.string(), {}, {}, generator);
+        runtime.Initialize(host, "0.5.0");
+        runtime.HandlePlayerConnect(host, 2, "198.51.100.10");
+        runtime.HandlePlayerConnected(host, 2);
+        TickFrames(runtime, host);
+        const auto event = std::find_if(host.Requests.begin(), host.Requests.end(), [](const auto& entry) {
+            return entry.Url.ends_with("/events/player-connected");
+        });
+        Assert(event != host.Requests.end(), "Event delivery must continue when receipt nonce is unavailable");
+        const std::string prefix = "X-Portal-Credential-Nonce: ";
+        const auto start = event->Headers.find(prefix);
+        if (unavailable)
+        {
+            Assert(start == std::string::npos &&
+                event->Headers.find("X-Portal-Credential-Rotation-Id: ") == std::string::npos,
+                "Entropy failure must send neither receipt header");
+            host.Logs.clear();
+            runtime.HandlePortalPluginHealthCommand(host, -1);
+            Assert(std::any_of(host.Logs.begin(), host.Logs.end(), [](const auto& log) {
+                return log.find("credentialReceiptError=credential receipt secure nonce unavailable") != std::string::npos;
+            }), "Entropy failure must be explicit in health");
+        }
+        else
+        {
+            Assert(start != std::string::npos, "First request must carry a secure nonce");
+            const auto firstNonce = event->Headers.substr(start + prefix.size(), 36);
+            host.Responses["POST https://example.test/ingest/events/server-status"] = {202,
+                "{\"credentialReceipt\":{\"protocolVersion\":2,"
+                "\"gameServerId\":\"11111111-2222-3333-4444-555555555555\","
+                "\"subscriptionId\":\"cod4x-server-11111111-2222-3333-4444-555555555555\","
+                "\"rotationId\":\"" + rotation + "\",\"nonce\":\"" + firstNonce +
+                "\",\"receiptMac\":\"" + std::string(64, 'a') + "\"}}"};
+            host.CurrentTime += 61;
+            TickFrames(runtime, host, 20);
+            const auto status = std::find_if(host.Requests.begin(), host.Requests.end(), [](const auto& entry) {
+                return entry.Url.ends_with("/events/server-status");
+            });
+            Assert(status != host.Requests.end(), "Expected a second event request");
+            const auto secondStart = status->Headers.find(prefix);
+            Assert(secondStart != std::string::npos &&
+                status->Headers.substr(secondStart + prefix.size(), 36) != firstNonce,
+                "Every actual event request must use a fresh secure nonce");
+            host.Logs.clear();
+            runtime.HandlePortalPluginHealthCommand(host, -1);
+            Assert(std::any_of(host.Logs.begin(), host.Logs.end(), [](const auto& log) {
+                return log.find("credentialReceiptPresent=false") != std::string::npos;
+            }), "A receipt replayed from an earlier request cannot match the current nonce");
+        }
+        runtime.Shutdown(host);
+        RemoveTestConfig(config);
+    }
+}
+
+void Runtime_CredentialReceiptRespectsFullHostRequestBudget()
+{
+    const auto config = WriteRuntimeConfig("receipt-long-url");
+    {
+        std::ofstream file(config);
+        file << "{\"ingestBaseUrl\":\"https://example.test/" << std::string(300, 'x')
+            << "\",\"ingestSubscriptionKey\":\"sub-key-test\","
+            "\"gameServerId\":\"11111111-2222-3333-4444-555555555555\","
+            "\"gameType\":\"CallOfDuty4x\","
+            "\"credentialRotationId\":\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\"}";
+    }
+    FakeHost host;
+    ConfigureTestPlayer(host);
+    portal_cod4x::PluginRuntime runtime(config.string());
+    runtime.Initialize(host, "0.5.0");
+    runtime.HandlePlayerConnect(host, 2, "198.51.100.10");
+    runtime.HandlePlayerConnected(host, 2);
+    TickFrames(runtime, host);
+    const auto event = std::find_if(host.Requests.begin(), host.Requests.end(), [](const auto& request) {
+        return request.Url.ends_with("/events/player-connected");
+    });
+    Assert(event != host.Requests.end() &&
+        event->Headers.find("X-Portal-Credential-Rotation-Id: ") == std::string::npos &&
+        event->Headers.find("X-Portal-Credential-Nonce: ") == std::string::npos,
+        "Unsafe full request-header budgets must omit both correlation headers");
+    host.Logs.clear();
+    runtime.HandlePortalPluginHealthCommand(host, -1);
+    Assert(std::any_of(host.Logs.begin(), host.Logs.end(), [](const auto& log) {
+        return log.find("credentialReceiptError=credential receipt request headers exceed") != std::string::npos;
+    }), "The full host request budget failure must be visible");
+    runtime.Shutdown(host);
+    RemoveTestConfig(config);
+}
 }
 
 int main()
 {
+    Runtime_CredentialReceiptRequiresFreshSecureNonce();
+    Runtime_CredentialReceiptRespectsFullHostRequestBudget();
     Runtime_CredentialReceiptRequiresAcceptedCurrentRequest();
     Runtime_CredentialReceiptRejectsInvalidConfigAndGuardTransitions();
     Runtime_CredentialReceiptRespectsHostHeaderBudget();

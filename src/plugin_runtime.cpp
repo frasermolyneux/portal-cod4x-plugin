@@ -20,6 +20,19 @@
 #include <utility>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <bcrypt.h>
+#elif defined(__linux__)
+#include <cerrno>
+#include <sys/random.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
 namespace portal_cod4x
 {
 namespace
@@ -574,6 +587,53 @@ bool IsCanonicalUuid(std::string_view value)
     return true;
 }
 
+std::optional<std::string> GenerateCredentialNonce()
+{
+    std::array<unsigned char, 16> bytes{};
+#if defined(_WIN32)
+    if (BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()),
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
+    {
+        return std::nullopt;
+    }
+#elif defined(__linux__) && defined(SYS_getrandom)
+    std::size_t offset = 0;
+    while (offset < bytes.size())
+    {
+        const auto count = syscall(SYS_getrandom, bytes.data() + offset, bytes.size() - offset, GRND_NONBLOCK);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return std::nullopt;
+        offset += static_cast<std::size_t>(count);
+    }
+#else
+    return std::nullopt;
+#endif
+    bytes[6] = static_cast<unsigned char>((bytes[6] & 0x0f) | 0x40);
+    bytes[8] = static_cast<unsigned char>((bytes[8] & 0x3f) | 0x80);
+    constexpr char hex[] = "0123456789abcdef";
+    std::string result;
+    result.reserve(36);
+    for (std::size_t i = 0; i < bytes.size(); ++i)
+    {
+        if (i == 4 || i == 6 || i == 8 || i == 10) result += '-';
+        result += hex[bytes[i] >> 4];
+        result += hex[bytes[i] & 15];
+    }
+    return result;
+}
+
+bool FitsHostRequestBuffer(std::string_view url, std::size_t headerBytes)
+{
+    if (!url.starts_with("https://")) return false;
+    const auto pathStart = url.find('/', 8);
+    if (pathStart == std::string_view::npos) return false;
+    const auto hostBytes = pathStart - 8;
+    const auto pathBytes = url.size() - pathStart;
+    constexpr std::size_t fixedBytes = 128;
+    if (headerBytes + hostBytes + fixedBytes > 1023) return false;
+    return pathBytes <= (1023 - headerBytes - hostBytes - fixedBytes) / 3;
+}
+
 std::optional<PluginConfig> ParsePluginConfig(const std::string& configJson)
 {
     const auto document = RulesJsonReader::Parse(configJson);
@@ -719,7 +779,8 @@ std::string BuildOnlineBroadcastMessage(std::string_view prefix, std::string_vie
 }
 
 PluginRuntime::PluginRuntime(std::string configPath, std::function<std::int64_t()> utcClock,
-    std::function<std::int64_t()> utcTicksClock)
+    std::function<std::int64_t()> utcTicksClock,
+    std::function<std::optional<std::string>()> credentialNonceGenerator)
     : configPath(std::move(configPath)),
       utcClock(utcClock ? utcClock : [] { return static_cast<std::int64_t>(std::time(nullptr)); }),
       utcTicksClock(utcTicksClock ? std::move(utcTicksClock) : utcClock ?
@@ -727,7 +788,8 @@ PluginRuntime::PluginRuntime(std::string configPath, std::function<std::int64_t(
           std::function<std::int64_t()>([] {
               using Ticks = std::chrono::duration<std::int64_t, std::ratio<1, 10000000>>;
               return std::chrono::duration_cast<Ticks>(std::chrono::system_clock::now().time_since_epoch()).count();
-          }))
+          })),
+      credentialNonceGenerator(credentialNonceGenerator ? std::move(credentialNonceGenerator) : GenerateCredentialNonce)
 {
     const std::size_t suffixLength = this->configPath.ends_with(".config.json") ? 12 :
         this->configPath.ends_with(".json") ? 5 : 0;
@@ -913,6 +975,7 @@ int PluginRuntime::Initialize(ICod4xHost& host, std::string_view version, std::s
 {
     credentialReceipt.reset();
     credentialReceiptError.clear();
+    activeCredentialNonce.clear();
     const std::string normalizedVersion = version.empty() ? "0.0.0-unknown" : std::string(version);
     chatPrefix = prefix.empty() ? std::string(kDefaultBotPrefix) : std::string(prefix);
     fallbackChatPrefix = chatPrefix;
@@ -977,6 +1040,7 @@ void PluginRuntime::Tick(ICod4xHost& host)
 void PluginRuntime::Shutdown(ICod4xHost& host)
 {
     credentialReceipt.reset();
+    activeCredentialNonce.clear();
     if (rulesEvaluationRequest || rulesOutcomeRequest || !pendingRulesEvaluations.empty() ||
         !pendingRulesOutcomes.empty() || !pendingRulesPolls.empty())
     {
@@ -2080,6 +2144,7 @@ bool PluginRuntime::RefreshEndpointGuard(ICod4xHost& host)
 
 void PluginRuntime::CancelPortalWork(ICod4xHost& host)
 {
+    activeCredentialNonce.clear();
     if (rulesEvaluationRequest || rulesOutcomeRequest || !pendingRulesOutcomes.empty() || !pendingRulesPolls.empty())
     {
         LogError(host, "Endpoint copy guard blocked unresolved rules work; cloud reconciliation may be required");
@@ -2163,6 +2228,7 @@ void PluginRuntime::AdvanceIngest(ICod4xHost& host, std::int64_t nowUnixSeconds)
 
         if (status == HttpRequestStatus::Failed)
         {
+            activeCredentialNonce.clear();
             const std::string failedMessage = "ingest request failed" + BuildIngestRequestContext(nowUnixSeconds);
             AbortIngest(host, nowUnixSeconds, failedMessage);
             return;
@@ -2173,6 +2239,7 @@ void PluginRuntime::AdvanceIngest(ICod4xHost& host, std::int64_t nowUnixSeconds)
             if (response.StatusCode >= 200 && response.StatusCode < 300)
             {
                 RecordCredentialReceipt(response);
+                activeCredentialNonce.clear();
                 DropBufferedEventsById(ingestBatchMessageIds);
                 LogDebug(
                     host,
@@ -2195,6 +2262,7 @@ void PluginRuntime::AdvanceIngest(ICod4xHost& host, std::int64_t nowUnixSeconds)
             }
 
             PruneBufferedEvents(host, nowUnixSeconds);
+            activeCredentialNonce.clear();
 
             ingestConsecutiveFailureCount++;
             const std::int64_t backoffSeconds = static_cast<std::int64_t>(
@@ -2270,25 +2338,40 @@ bool PluginRuntime::StartIngestBatchRequest(ICod4xHost& host, std::int64_t nowUn
 
     ingestBatchPayload.push_back(']');
 
+    const std::string requestUrl = loadedConfig->IngestBaseUrl + QueueEndpointPath(loadedConfig->IngestBaseUrl, ingestBatchQueueName);
     std::string headers = BuildSubscriptionKeyHeaders(loadedConfig->IngestSubscriptionKey);
     headers += "Content-Type: application/json\r\n";
+    activeCredentialNonce.clear();
     if (!loadedConfig->CredentialRotationId.empty())
     {
         const auto rotationHeader = "X-Portal-Credential-Rotation-Id: " + loadedConfig->CredentialRotationId + "\r\n";
+        const auto nonceHeaderPrefix = std::string("X-Portal-Credential-Nonce: ");
+        const auto nonceHeaderBytes = nonceHeaderPrefix.size() + 36 + 2;
         const auto contentLength = "Content-Length: " + std::to_string(ingestBatchPayload.size()) + "\r\n";
+        const auto allHeaderBytes = contentLength.size() + headers.size() + rotationHeader.size() + nonceHeaderBytes;
         std::string error;
         if (!loadedConfig->IngestBaseUrl.starts_with("https://"))
         {
             error = "credential receipt requires HTTPS";
         }
-        else if (contentLength.size() + headers.size() + rotationHeader.size() > 511)
+        else if (allHeaderBytes > 511 || !FitsHostRequestBuffer(requestUrl, allHeaderBytes))
         {
             error = "credential receipt request headers exceed CoD4x host capacity";
         }
+        std::optional<std::string> nonce;
         if (error.empty())
         {
+            nonce = credentialNonceGenerator();
+            if (!nonce || !IsCanonicalUuid(*nonce))
+            {
+                error = "credential receipt secure nonce unavailable";
+            }
+        }
+        if (error.empty())
+        {
+            activeCredentialNonce = *nonce;
             credentialReceiptError.clear();
-            headers += rotationHeader;
+            headers += rotationHeader + nonceHeaderPrefix + activeCredentialNonce + "\r\n";
         }
         else if (credentialReceiptError != error)
         {
@@ -2298,7 +2381,6 @@ bool PluginRuntime::StartIngestBatchRequest(ICod4xHost& host, std::int64_t nowUn
         }
     }
 
-    const std::string requestUrl = loadedConfig->IngestBaseUrl + QueueEndpointPath(loadedConfig->IngestBaseUrl, ingestBatchQueueName);
     LogDebug(
         host,
         "starting ingest batch POST to " + requestUrl +
@@ -2313,6 +2395,7 @@ bool PluginRuntime::StartIngestBatchRequest(ICod4xHost& host, std::int64_t nowUn
     ingestRequest = host.BeginHttpRequest(requestUrl, "POST", ingestBatchPayload, headers);
     if (ingestRequest == nullptr)
     {
+        activeCredentialNonce.clear();
         return false;
     }
 
@@ -2323,21 +2406,22 @@ bool PluginRuntime::StartIngestBatchRequest(ICod4xHost& host, std::int64_t nowUn
 
 void PluginRuntime::RecordCredentialReceipt(const HttpResponse& response)
 {
-    if (response.StatusCode != 202 || !response.DirectPost || !loadedConfig || loadedConfig->CredentialRotationId.empty() ||
+    if (response.StatusCode != 202 || activeCredentialNonce.empty() || !loadedConfig || loadedConfig->CredentialRotationId.empty() ||
         !credentialReceiptError.empty() || !loadedConfig->IngestBaseUrl.starts_with("https://"))
     {
         return;
     }
     const auto document = RulesJsonReader::Parse(response.Body, 4096);
     const auto* receipt = document ? document->Find("credentialReceipt") : nullptr;
-    if (!receipt || receipt->Type != RulesJson::Kind::Object || receipt->Integer("protocolVersion") != 1)
+    if (!receipt || receipt->Type != RulesJson::Kind::Object || receipt->Integer("protocolVersion") != 2)
     {
         return;
     }
     const auto server = receipt->String("gameServerId");
     const auto subscription = receipt->String("subscriptionId");
     const auto rotation = receipt->String("rotationId");
-    const auto digest = receipt->String("keySha256");
+    const auto nonce = receipt->String("nonce");
+    const auto mac = receipt->String("receiptMac");
     std::string expectedServer = loadedConfig->GameServerId;
     std::transform(expectedServer.begin(), expectedServer.end(), expectedServer.begin(),
         [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -2347,11 +2431,12 @@ void PluginRuntime::RecordCredentialReceipt(const HttpResponse& response)
     if (!server || !IsCanonicalUuid(*server) || *server != expectedServer ||
         !subscription || *subscription != "cod4x-server-" + *server ||
         !rotation || *rotation != loadedConfig->CredentialRotationId ||
-        !digest || digest->size() != 64 || !std::all_of(digest->begin(), digest->end(), lowercaseHex))
+        !nonce || *nonce != activeCredentialNonce ||
+        !mac || mac->size() != 64 || !std::all_of(mac->begin(), mac->end(), lowercaseHex))
     {
         return;
     }
-    credentialReceipt = CredentialReceipt{*server, *subscription, *rotation, *digest};
+    credentialReceipt = CredentialReceipt{*server, *subscription, *rotation, *nonce, *mac};
 }
 
 std::string PluginRuntime::BuildIngestRequestContext(std::int64_t nowUnixSeconds) const
@@ -2393,6 +2478,7 @@ std::string PluginRuntime::BuildIngestRequestContext(std::int64_t nowUnixSeconds
 
 void PluginRuntime::AbortIngest(ICod4xHost& host, std::int64_t nowUnixSeconds, std::string_view reason)
 {
+    activeCredentialNonce.clear();
     if (!reason.empty())
     {
         LogError(host, std::string(reason));
@@ -3553,14 +3639,15 @@ std::vector<std::string> PluginRuntime::BuildPortalPluginHealthReportLines(std::
     }
 
     lines.push_back(std::move(identityLine));
-    lines.push_back("credentialReceiptVersion=1 credentialReceiptVerified=" +
+    lines.push_back("credentialReceiptVersion=2 credentialReceiptPresent=" +
         std::string(credentialReceipt ? "true" : "false"));
     if (credentialReceipt)
     {
         lines.push_back("credentialReceiptServerId=" + credentialReceipt->ServerId +
             " credentialReceiptRotationId=" + credentialReceipt->RotationId);
         lines.push_back("credentialReceiptSubscriptionId=" + credentialReceipt->SubscriptionId);
-        lines.push_back("credentialReceiptKeySha256=" + credentialReceipt->KeySha256);
+        lines.push_back("credentialReceiptNonce=" + credentialReceipt->Nonce);
+        lines.push_back("credentialReceiptMac=" + credentialReceipt->Mac);
     }
     if (!credentialReceiptError.empty())
     {
