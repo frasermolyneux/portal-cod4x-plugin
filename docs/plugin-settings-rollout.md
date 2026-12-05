@@ -23,6 +23,27 @@ The plugin authenticates to APIM with the short `ingestSubscriptionKey` (sent as
 
 An example file is provided at `portal-cod4x-plugin.config.example.json`.
 
+### Paired static endpoint safeguard
+
+Plugin version family **0.4 and later** supports the all-or-none pair `expectedBindIp`
+(specific canonical IPv4 literal) and `expectedListenPort` (JSON integer 1-65535).
+The agent must publish both using the registered static server IP and query/listening
+port. Never infer a local bind address from a DNS hostname, wildcard or NAT mapping.
+Either field alone, malformed values, or an unverifiable/mismatched current
+`net_ip`/`net_port` blocks Portal I/O and Portal-derived effects while preserving
+local bans and health. See [runtime limits and recovery](plugin-runtime.md#configured-endpoint-copy-guard-04-and-later).
+
+Deploy the compatible Agent first, then have the user upgrade the plugin and regenerate
+its config with both fields. Version alone does not enable the guard: existing configs
+with neither key are explicitly `Unguarded`. Older plugin binaries ignore these fields;
+rolling back below 0.4 removes this protection and must not be presented as guarded.
+Do not copy credentials/config between servers to test this against production.
+
+After the user-managed installation, run `portalpluginhealth` through RCON and verify
+the loaded release version, `endpointGuard=Matched`, `outboundBlocked=false`, and both
+expected/observed IP and port. A missing/invalid config or `Unguarded` is not rollout
+success. Configured cvar equality is an accidental-copy check, not listener attestation.
+
 ### Optional bot prefix
 
 The existing agent installer/config writer supplies `agentName` after resolving the
