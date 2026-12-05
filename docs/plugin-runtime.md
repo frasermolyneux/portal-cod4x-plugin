@@ -54,6 +54,39 @@ An already-sent request or already-dispatched native effect cannot be undone.
 Credentials and server identity are not hot-reloaded: changing the expected pair
 requires regenerating the runtime config and a user-managed plugin/server reload.
 
+### Credential rotation receipt (0.5 and later)
+
+For a pending rotation the Agent may write `credentialRotationId`, a canonical lowercase
+D-format UUID, to the main config with the replacement key. The loaded plugin sends it
+as `X-Portal-Credential-Rotation-Id` on its ordinary ingest event requests. It does not
+reload credentials or this ID from disk: the user must reload the plugin. A malformed
+ID is reported as `credentialReceiptError` and cannot produce proof; it does not stop
+otherwise valid legacy Portal traffic.
+
+On an HTTPS request accepted with HTTP 202, the plugin accepts only a bounded JSON
+`credentialReceipt` version 1 whose canonical server, dedicated subscription ID
+`cod4x-server-<server UUID>`, rotation ID and 64 lowercase-hex `keySha256` match the
+loaded operation and expected format. APIM derives the key fingerprint from the actual
+authenticated key; the Agent must independently compare it with the freshly rotated key's
+SHA-256 before retiring the previous key. This is not a signature or protection from a
+compromised gateway. No key is included in the health report or logs.
+
+`portalpluginhealth` provides `credentialReceiptVerified` and `credentialReceiptVersion`;
+when verified it also provides `credentialReceiptServerId`, `credentialReceiptSubscriptionId`,
+`credentialReceiptRotationId`, and `credentialReceiptKeySha256` on separate lines.
+Missing fields or `credentialReceiptVerified=false` mean no proof. Proof is held in memory
+only, reset on reload/config load or endpoint-guard loss, and obtained again only from a
+successful request after recovery. Compare the receipt with the current operation, server,
+subscription and newly rotated key; do not infer rotation success from an Agent probe or
+from an old receipt. The endpoint guard status must be checked separately.
+
+Missing rotation ID remains compatible and sends no extra header. Missing/invalid receipt,
+network failure, an insecure HTTP URL or a blocked guard cannot prove rotation. The
+reference CoD4x host limits the combined content-length and custom headers to 511 bytes;
+if the rotation header would exceed that limit the plugin omits it and reports an error.
+The next normal server-status event can take at least 60 seconds; outages can delay proof
+indefinitely, so retain the old key until the Agent obtains matching proof.
+
 This is an **accidental-copy configuration safeguard**, not socket or cryptographic
 attestation. It does not infer a public address through DNS, wildcard binding or NAT.
 Repeated private addresses across hosts/containers, multihoming, trusted code forcing

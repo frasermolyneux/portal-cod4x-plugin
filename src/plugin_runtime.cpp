@@ -554,6 +554,26 @@ bool IsSpecificIpv4Literal(std::string_view value)
     return nonzero && !broadcast;
 }
 
+bool IsCanonicalUuid(std::string_view value)
+{
+    if (value.size() != 36)
+    {
+        return false;
+    }
+    for (std::size_t i = 0; i < value.size(); ++i)
+    {
+        if (i == 8 || i == 13 || i == 18 || i == 23)
+        {
+            if (value[i] != '-') return false;
+        }
+        else if (!((value[i] >= '0' && value[i] <= '9') || (value[i] >= 'a' && value[i] <= 'f')))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::optional<PluginConfig> ParsePluginConfig(const std::string& configJson)
 {
     const auto document = RulesJsonReader::Parse(configJson);
@@ -577,6 +597,19 @@ std::optional<PluginConfig> ParsePluginConfig(const std::string& configJson)
     config.GameServerId = Trim(*gameServerId);
     config.IngestBaseUrl = NormalizeBaseUrl(Trim(*ingestBaseUrl));
     config.IngestSubscriptionKey = Trim(*ingestSubscriptionKey);
+
+    if (document->Find("credentialRotationId"))
+    {
+        const auto rotationId = document->String("credentialRotationId");
+        if (rotationId && IsCanonicalUuid(*rotationId))
+        {
+            config.CredentialRotationId = *rotationId;
+        }
+        else
+        {
+            config.CredentialRotationError = "credentialRotationId must be a lowercase D-format UUID";
+        }
+    }
 
     if (gameType.has_value())
     {
@@ -878,6 +911,8 @@ std::string PluginRuntime::GetLogLevelName() const
 
 int PluginRuntime::Initialize(ICod4xHost& host, std::string_view version, std::string_view prefix)
 {
+    credentialReceipt.reset();
+    credentialReceiptError.clear();
     const std::string normalizedVersion = version.empty() ? "0.0.0-unknown" : std::string(version);
     chatPrefix = prefix.empty() ? std::string(kDefaultBotPrefix) : std::string(prefix);
     fallbackChatPrefix = chatPrefix;
@@ -941,6 +976,7 @@ void PluginRuntime::Tick(ICod4xHost& host)
 
 void PluginRuntime::Shutdown(ICod4xHost& host)
 {
+    credentialReceipt.reset();
     if (rulesEvaluationRequest || rulesOutcomeRequest || !pendingRulesEvaluations.empty() ||
         !pendingRulesOutcomes.empty() || !pendingRulesPolls.empty())
     {
@@ -1931,6 +1967,12 @@ bool PluginRuntime::TryLoadConfig(ICod4xHost& host, std::int64_t nowUnixSeconds)
         loadedConfig = parsedConfig;
     }
     serverContext.GameServerId = loadedConfig->GameServerId;
+    credentialReceipt.reset();
+    credentialReceiptError = loadedConfig->CredentialRotationError;
+    if (!credentialReceiptError.empty())
+    {
+        LogError(host, credentialReceiptError);
+    }
     serverContext.LastRefreshUnixSeconds = nowUnixSeconds;
     lastConfigLoadError.clear();
     nextConfigLoadAttemptUnixSeconds = nowUnixSeconds;
@@ -2025,6 +2067,7 @@ bool PluginRuntime::RefreshEndpointGuard(ICod4xHost& host)
     }
     if (!allowed && previouslyAllowed)
     {
+        credentialReceipt.reset();
         CancelPortalWork(host);
     }
     if (allowed && !previouslyAllowed)
@@ -2129,6 +2172,7 @@ void PluginRuntime::AdvanceIngest(ICod4xHost& host, std::int64_t nowUnixSeconds)
         {
             if (response.StatusCode >= 200 && response.StatusCode < 300)
             {
+                RecordCredentialReceipt(response);
                 DropBufferedEventsById(ingestBatchMessageIds);
                 LogDebug(
                     host,
@@ -2228,6 +2272,31 @@ bool PluginRuntime::StartIngestBatchRequest(ICod4xHost& host, std::int64_t nowUn
 
     std::string headers = BuildSubscriptionKeyHeaders(loadedConfig->IngestSubscriptionKey);
     headers += "Content-Type: application/json\r\n";
+    if (!loadedConfig->CredentialRotationId.empty())
+    {
+        const auto rotationHeader = "X-Portal-Credential-Rotation-Id: " + loadedConfig->CredentialRotationId + "\r\n";
+        const auto contentLength = "Content-Length: " + std::to_string(ingestBatchPayload.size()) + "\r\n";
+        std::string error;
+        if (!loadedConfig->IngestBaseUrl.starts_with("https://"))
+        {
+            error = "credential receipt requires HTTPS";
+        }
+        else if (contentLength.size() + headers.size() + rotationHeader.size() > 511)
+        {
+            error = "credential receipt request headers exceed CoD4x host capacity";
+        }
+        if (error.empty())
+        {
+            credentialReceiptError.clear();
+            headers += rotationHeader;
+        }
+        else if (credentialReceiptError != error)
+        {
+            credentialReceipt.reset();
+            credentialReceiptError = error;
+            LogError(host, error);
+        }
+    }
 
     const std::string requestUrl = loadedConfig->IngestBaseUrl + QueueEndpointPath(loadedConfig->IngestBaseUrl, ingestBatchQueueName);
     LogDebug(
@@ -2250,6 +2319,39 @@ bool PluginRuntime::StartIngestBatchRequest(ICod4xHost& host, std::int64_t nowUn
     ingestRequestStartedUnixSeconds = nowUnixSeconds;
     ingestStage = IngestStage::PostingBatch;
     return true;
+}
+
+void PluginRuntime::RecordCredentialReceipt(const HttpResponse& response)
+{
+    if (response.StatusCode != 202 || !loadedConfig || loadedConfig->CredentialRotationId.empty() ||
+        !credentialReceiptError.empty() || !loadedConfig->IngestBaseUrl.starts_with("https://"))
+    {
+        return;
+    }
+    const auto document = RulesJsonReader::Parse(response.Body, 4096);
+    const auto* receipt = document ? document->Find("credentialReceipt") : nullptr;
+    if (!receipt || receipt->Type != RulesJson::Kind::Object || receipt->Integer("protocolVersion") != 1)
+    {
+        return;
+    }
+    const auto server = receipt->String("gameServerId");
+    const auto subscription = receipt->String("subscriptionId");
+    const auto rotation = receipt->String("rotationId");
+    const auto digest = receipt->String("keySha256");
+    std::string expectedServer = loadedConfig->GameServerId;
+    std::transform(expectedServer.begin(), expectedServer.end(), expectedServer.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const auto lowercaseHex = [](unsigned char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    };
+    if (!server || !IsCanonicalUuid(*server) || *server != expectedServer ||
+        !subscription || *subscription != "cod4x-server-" + *server ||
+        !rotation || *rotation != loadedConfig->CredentialRotationId ||
+        !digest || digest->size() != 64 || !std::all_of(digest->begin(), digest->end(), lowercaseHex))
+    {
+        return;
+    }
+    credentialReceipt = CredentialReceipt{*server, *subscription, *rotation, *digest};
 }
 
 std::string PluginRuntime::BuildIngestRequestContext(std::int64_t nowUnixSeconds) const
@@ -3451,6 +3553,19 @@ std::vector<std::string> PluginRuntime::BuildPortalPluginHealthReportLines(std::
     }
 
     lines.push_back(std::move(identityLine));
+    lines.push_back("credentialReceiptVersion=1 credentialReceiptVerified=" +
+        std::string(credentialReceipt ? "true" : "false"));
+    if (credentialReceipt)
+    {
+        lines.push_back("credentialReceiptServerId=" + credentialReceipt->ServerId +
+            " credentialReceiptRotationId=" + credentialReceipt->RotationId);
+        lines.push_back("credentialReceiptSubscriptionId=" + credentialReceipt->SubscriptionId);
+        lines.push_back("credentialReceiptKeySha256=" + credentialReceipt->KeySha256);
+    }
+    if (!credentialReceiptError.empty())
+    {
+        lines.push_back("credentialReceiptError=" + credentialReceiptError);
+    }
     lines.push_back("endpointGuard=" + endpointGuardStatus +
         " endpointGuardConfigured=" + std::string(loadedConfig && loadedConfig->EndpointGuardConfigured ? "true" : "false") +
         " outboundBlocked=" + std::string(IsPortalEndpointAllowed() ? "false" : "true") +

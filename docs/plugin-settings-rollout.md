@@ -44,6 +44,17 @@ the loaded release version, `endpointGuard=Matched`, `outboundBlocked=false`, an
 expected/observed IP and port. A missing/invalid config or `Unguarded` is not rollout
 success. Configured cvar equality is an accidental-copy check, not listener attestation.
 
+### Credential rotation receipt
+
+The **0.5 and later** plugin family supports the optional `credentialRotationId` field
+and memory-only gateway acceptance receipts described in
+[plugin runtime](plugin-runtime.md#credential-rotation-receipt-05-and-later). Older
+plugins ignore the field and cannot provide receipt proof. The Agent must wait across
+ticks for an exact loaded-plugin receipt matching the rotation, server, dedicated
+subscription and replacement-key fingerprint before invalidating the old key. Neither
+writing the config nor an Agent-originated request proves that the game plugin loaded
+the replacement. The user controls plugin installation and reload.
+
 ### Optional bot prefix
 
 The existing agent installer/config writer supplies `agentName` after resolving the

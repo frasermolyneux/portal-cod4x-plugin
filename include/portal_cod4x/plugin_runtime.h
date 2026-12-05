@@ -46,6 +46,8 @@ struct PluginConfig
     std::string ExpectedBindIp;
     std::optional<int> ExpectedListenPort;
     std::string EndpointGuardConfigError;
+    std::string CredentialRotationId;
+    std::string CredentialRotationError;
 };
 
 struct EffectiveServerContext
@@ -168,6 +170,14 @@ private:
         bool Published = false;
     };
 
+    struct CredentialReceipt
+    {
+        std::string ServerId;
+        std::string SubscriptionId;
+        std::string RotationId;
+        std::string KeySha256;
+    };
+
     struct ConnectedPlayerState
     {
         std::string PlayerGuid;
@@ -281,6 +291,8 @@ private:
     std::string endpointGuardError;
     std::string observedBindIp;
     std::string observedListenPort;
+    std::optional<CredentialReceipt> credentialReceipt;
+    std::string credentialReceiptError;
 
     IngestStage ingestStage = IngestStage::Idle;
     HttpRequestHandle ingestRequest = nullptr;
@@ -354,6 +366,7 @@ private:
     void CancelPortalWork(ICod4xHost& host);
     void AdvanceIngest(ICod4xHost& host, std::int64_t nowUnixSeconds);
     bool StartIngestBatchRequest(ICod4xHost& host, std::int64_t nowUnixSeconds);
+    void RecordCredentialReceipt(const HttpResponse& response);
     std::string BuildIngestRequestContext(std::int64_t nowUnixSeconds) const;
     void AbortIngest(ICod4xHost& host, std::int64_t nowUnixSeconds, std::string_view reason);
     void FlushServerStatusSnapshot(ICod4xHost& host, std::int64_t nowUnixSeconds);
