@@ -126,6 +126,18 @@ bool PluginRuntime::IsCurrentRulesTarget(ICod4xHost& host, const PendingRulesEva
 
 void PluginRuntime::QueueRulesEvaluation(ICod4xHost& host, ConnectedPlayerState& player, std::string_view observationId)
 {
+    if (!RefreshEndpointGuard(host))
+    {
+        if (player.ConnectedObservationId.empty())
+        {
+            player.PortalAdmissionSuppressed = true;
+        }
+        return;
+    }
+    if (!IsIngestConfigured() || player.PortalAdmissionSuppressed)
+    {
+        return;
+    }
     if (player.PlayerGuid.empty() || player.ConnectionId.empty() || player.Username.empty() || player.SlotId < 0 ||
         player.ConnectionGeneration == 0)
     {
@@ -171,7 +183,7 @@ void PluginRuntime::QueueRulesEvaluation(ICod4xHost& host, ConnectedPlayerState&
 
 void PluginRuntime::AdvanceRulesEvaluation(ICod4xHost& host, std::int64_t now)
 {
-    if (!IsIngestConfigured())
+    if (!RefreshEndpointGuard(host) || !IsIngestConfigured())
     {
         return;
     }
@@ -182,6 +194,10 @@ void PluginRuntime::AdvanceRulesEvaluation(ICod4xHost& host, std::int64_t now)
     }
     HttpResponse response;
     const auto status = host.PollHttpRequest(rulesEvaluationRequest, response);
+    if (!RefreshEndpointGuard(host))
+    {
+        return;
+    }
     if (status == HttpRequestStatus::Pending &&
         now - rulesEvaluationRequestStartedUnixSeconds < kRequestDeadlineSeconds)
     {
@@ -194,6 +210,10 @@ void PluginRuntime::AdvanceRulesEvaluation(ICod4xHost& host, std::int64_t now)
     activeRulesEvaluation.reset();
     const bool completed = status == HttpRequestStatus::Completed && response.StatusCode >= 200 &&
                            response.StatusCode < 300 && CompleteRulesEvaluation(host, response, target);
+    if (!IsPortalEndpointAllowed())
+    {
+        return;
+    }
     if (!completed)
     {
         LogError(host, "Rules request failed or timed out (HTTP " + std::to_string(response.StatusCode) + ")");
@@ -281,6 +301,10 @@ bool PluginRuntime::StartRulesEvaluationRequest(ICod4xHost& host, std::int64_t n
     {
         activeRulesEvaluation->TriggerPayloadJson = BuildRulesEvaluationPayload(*activeRulesEvaluation);
     }
+    if (!RefreshEndpointGuard(host))
+    {
+        return false;
+    }
     rulesEvaluationRequest = host.BeginHttpRequest(
         loadedConfig->IngestBaseUrl + (poll ? "/rules/poll" : "/rules/evaluate"), "POST",
         poll ? BuildRulesEvaluationPayload(*activeRulesEvaluation) : activeRulesEvaluation->TriggerPayloadJson,
@@ -308,6 +332,10 @@ bool PluginRuntime::StartRulesEvaluationRequest(ICod4xHost& host, std::int64_t n
 bool PluginRuntime::CompleteRulesEvaluation(ICod4xHost& host, const HttpResponse& response,
                                             const PendingRulesEvaluation& target)
 {
+    if (!RefreshEndpointGuard(host))
+    {
+        return false;
+    }
     const auto document = RulesJsonReader::Parse(response.Body);
     const auto* commands = document ? document->Find("commands") : nullptr;
     const auto* continuations = document ? document->Find("executionIds") : nullptr;
@@ -332,6 +360,10 @@ bool PluginRuntime::CompleteRulesEvaluation(ICod4xHost& host, const HttpResponse
 
     for (const auto& command : commands->Items)
     {
+        if (!RefreshEndpointGuard(host))
+        {
+            return false;
+        }
         const auto executionId = command.String("executionId");
         const auto actionId = command.String("actionId");
         const auto logicalEffectId = command.String("logicalEffectId");
@@ -506,6 +538,10 @@ bool PluginRuntime::CompleteRulesEvaluation(ICod4xHost& host, const HttpResponse
         LogInfo(host, "Rules action " + *executionId + ": " + result.Outcome + " (" + result.Detail + ")");
     }
 
+    if (!RefreshEndpointGuard(host))
+    {
+        return false;
+    }
     auto poll = target;
     poll.ExecutionIds.clear();
     for (const auto& entry : pendingRulesPolls)
@@ -604,7 +640,7 @@ void PluginRuntime::RetainRulesPoll(ICod4xHost& host, PendingRulesEvaluation pol
 
 void PluginRuntime::AdvanceRulesOutcomes(ICod4xHost& host, std::int64_t now)
 {
-    if (!IsIngestConfigured() || pendingRulesOutcomes.empty())
+    if (!RefreshEndpointGuard(host) || !IsIngestConfigured() || pendingRulesOutcomes.empty())
     {
         return;
     }
@@ -612,6 +648,10 @@ void PluginRuntime::AdvanceRulesOutcomes(ICod4xHost& host, std::int64_t now)
     {
         HttpResponse response;
         const auto status = host.PollHttpRequest(rulesOutcomeRequest, response);
+        if (!RefreshEndpointGuard(host))
+        {
+            return;
+        }
         if (status == HttpRequestStatus::Pending &&
             now - rulesOutcomeRequestStartedUnixSeconds < kRequestDeadlineSeconds)
         {
@@ -620,8 +660,13 @@ void PluginRuntime::AdvanceRulesOutcomes(ICod4xHost& host, std::int64_t now)
         host.EndHttpRequest(rulesOutcomeRequest);
         rulesOutcomeRequest = nullptr;
         const auto target = pendingRulesOutcomes.front().Target;
-        if (status == HttpRequestStatus::Completed && response.StatusCode >= 200 && response.StatusCode < 300 &&
-            CompleteRulesEvaluation(host, response, target))
+        const bool completed = status == HttpRequestStatus::Completed && response.StatusCode >= 200 && response.StatusCode < 300 &&
+            CompleteRulesEvaluation(host, response, target);
+        if (!IsPortalEndpointAllowed())
+        {
+            return;
+        }
+        if (completed)
         {
             pendingRulesOutcomes.pop_front();
         }
@@ -636,6 +681,10 @@ void PluginRuntime::AdvanceRulesOutcomes(ICod4xHost& host, std::int64_t now)
         return;
     }
     if (now < nextRulesOutcomeAttemptUnixSeconds)
+    {
+        return;
+    }
+    if (!RefreshEndpointGuard(host))
     {
         return;
     }

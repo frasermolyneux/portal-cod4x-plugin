@@ -42,6 +42,10 @@ struct PluginConfig
     int RefreshIntervalSeconds = 120;
     bool PortalPluginHealthEnabled = true;
     int PortalPluginHealthMinPower = 98;
+    bool EndpointGuardConfigured = false;
+    std::string ExpectedBindIp;
+    std::optional<int> ExpectedListenPort;
+    std::string EndpointGuardConfigError;
 };
 
 struct EffectiveServerContext
@@ -124,8 +128,10 @@ public:
         std::string_view playerName = {},
         std::int64_t expireUnixSeconds = -1);
     void HandlePlayerBanRemoved(std::uint64_t playerId);
-    bool TryGetPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId = 0) const;
-    bool TryGetAuthenticatedPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId = 0) const;
+    bool TryGetPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId = 0,
+        const ICod4xHost* host = nullptr) const;
+    bool TryGetAuthenticatedPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId = 0,
+        const ICod4xHost* host = nullptr) const;
     // Renders the pending server-originated ban list in the cod4x `dumpbanlist` output format so
     // the agent's RCON reconcile can import bans created directly on the server. Prunes expired
     // temporary bans as a side effect.
@@ -176,6 +182,7 @@ private:
         std::uint64_t IpRevision = 0;
         std::int64_t ConnectedAtUnixSeconds = 0;
         bool GuidOnlyEvaluationQueued = false;
+        bool PortalAdmissionSuppressed = false;
         std::string LastRulesEvaluationIp;
     };
 
@@ -269,6 +276,11 @@ private:
     std::string lastConfigLoadError;
     std::int64_t nextChatPrefixRefreshUnixSeconds = 0;
     std::string lastChatPrefixConfigError;
+    std::atomic<bool> portalIoAllowed = false;
+    std::string endpointGuardStatus = "ConfigUnavailable";
+    std::string endpointGuardError;
+    std::string observedBindIp;
+    std::string observedListenPort;
 
     IngestStage ingestStage = IngestStage::Idle;
     HttpRequestHandle ingestRequest = nullptr;
@@ -337,6 +349,9 @@ private:
     std::atomic<std::uint64_t> proactiveBanDropAttemptCount = 0;
 
     bool IsIngestConfigured() const;
+    bool RefreshEndpointGuard(ICod4xHost& host);
+    bool IsPortalEndpointAllowed(const ICod4xHost* host = nullptr) const;
+    void CancelPortalWork(ICod4xHost& host);
     void AdvanceIngest(ICod4xHost& host, std::int64_t nowUnixSeconds);
     bool StartIngestBatchRequest(ICod4xHost& host, std::int64_t nowUnixSeconds);
     std::string BuildIngestRequestContext(std::int64_t nowUnixSeconds) const;
@@ -366,7 +381,8 @@ private:
     void EnforceCachedBansForConnectedPlayers(ICod4xHost& host);
     void EnforceCachedBansForChangedIdentities(ICod4xHost& host);
     bool EnforceCachedBanForPlayer(ICod4xHost& host, int slot);
-    bool TryFindPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId = 0) const;
+    bool TryFindPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId = 0,
+        const ICod4xHost* host = nullptr) const;
     // Normalises a ban player id to the canonical PUID the portal keys bans on. cod4x's ban hooks
     // (OnPlayerAddBan/RemoveBan) can deliver the legacy short id, whereas the portal and the agent
     // reconcile use the canonical PUID; resolve via the connected roster so the two agree.
@@ -472,8 +488,10 @@ void NotifyPlayerBanAdded(
     std::string_view playerName = {},
     std::int64_t expireUnixSeconds = -1);
 void NotifyPlayerBanRemoved(std::uint64_t playerId);
-bool TryGetPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId = 0);
-bool TryGetAuthenticatedPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId = 0);
+bool TryGetPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId = 0,
+    const ICod4xHost* host = nullptr);
+bool TryGetAuthenticatedPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId = 0,
+    const ICod4xHost* host = nullptr);
 std::string RenderServerBanListDump();
 std::string RenderPortalBanListDump();
 const EffectiveServerContext& GetServerContext();

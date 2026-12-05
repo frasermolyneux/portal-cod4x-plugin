@@ -19,6 +19,48 @@ Missing, null or blank values retain the legacy `^4[^1XI-BOT^4]^7` default. A co
 prefix must be valid native chat text (UTF-8, no double quotes or C0/DEL controls) and at
 most 139 UTF-8 bytes, leaving room for the private marker and separator in the first fragment.
 
+### Configured endpoint copy guard (0.4 and later)
+
+The installer supplies `expectedBindIp` and `expectedListenPort` together for a static
+IPv4 server. `expectedBindIp` must be a specific dotted-decimal IPv4 literal (no DNS,
+wildcard, broadcast, leading-zero octets or outer whitespace); `expectedListenPort`
+must be a JSON integer from 1 through 65535. If either key is present, both are required.
+Malformed JSON or duplicate keys also fail closed. Older configs with neither key
+remain compatible and explicitly report `endpointGuard=Unguarded`.
+
+The plugin compares these values with **current**, unformatted `net_ip` and `net_port`
+cvars at startup, on frames/callbacks, before Portal HTTP starts and after polling,
+and before applying native rule commands. In the reference
+[CoD4x host](https://github.com/callofduty4x/CoD4x_Server/blob/0223d6f330521abfd88690c46117fa9b7185b439/src/sys_net.c),
+network initialization precedes plugin loading; normal console changes to these
+latched cvars do not replace their current values until network restart. Missing,
+non-numeric, wildcard or mismatched observations block all Portal event, rules and
+active-ban HTTP work without unloading the plugin. Later matching values restore it.
+
+Lockout cancels in-flight HTTP handles before responses can be applied, discards event
+batches/queued triggers/continuations, suppresses cached Portal ban enforcement, and
+logs unresolved rules work that may require cloud reconciliation. Already dispatched
+outcomes are retained for retry after recovery; events observed while blocked are not
+replayed. Admissions observed while blocked stay suppressed across later callbacks
+until a genuine new admission; existing connection observation/deduplication markers
+are preserved so recovery does not reuse an old event ID with a new payload.
+Local server-originated bans, their RCON dump, startup chat and health remain
+available. Auth ban hooks independently reread the current cvars even before the next frame.
+An already-sent request or already-dispatched native effect cannot be undone.
+
+`portalpluginhealth` reports `endpointGuard` (`Unguarded`, `Matched`, `InvalidConfig`,
+`Unverifiable`, `Mismatch`, or `ConfigUnavailable`), `endpointGuardConfigured`,
+`outboundBlocked`, expected IP/port, observed raw cvars and a failure reason.
+Credentials and server identity are not hot-reloaded: changing the expected pair
+requires regenerating the runtime config and a user-managed plugin/server reload.
+
+This is an **accidental-copy configuration safeguard**, not socket or cryptographic
+attestation. It does not infer a public address through DNS, wildcard binding or NAT.
+Repeated private addresses across hosts/containers, multihoming, trusted code forcing
+cvars without rebinding, and the host's IPv4-unavailable/IPv6-only path can defeat a
+cvar comparison. Such deployments need separate endpoint verification; do not label
+this guard as proof of a physical listener.
+
 ## Startup broadcast behavior
 
 When the plugin is loaded (`OnInit`), it sends a broadcast message to all players using CoD4x chat:

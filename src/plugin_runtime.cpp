@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <ctime>
 #include <filesystem>
@@ -514,12 +515,56 @@ std::string NormalizeBaseUrl(std::string baseUrl)
     return baseUrl;
 }
 
+std::optional<int> ParseListenPort(std::string_view value)
+{
+    int port = 0;
+    const auto parsed = std::from_chars(value.data(), value.data() + value.size(), port);
+    if (value.empty() || parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
+        port < 1 || port > 65535)
+    {
+        return std::nullopt;
+    }
+    return port;
+}
+
+bool IsSpecificIpv4Literal(std::string_view value)
+{
+    std::size_t start = 0;
+    bool nonzero = false;
+    bool broadcast = true;
+    for (int index = 0; index < 4; ++index)
+    {
+        const auto end = value.find('.', start);
+        if ((index == 3) != (end == std::string_view::npos))
+        {
+            return false;
+        }
+        const auto part = value.substr(start, end == std::string_view::npos ? end : end - start);
+        unsigned int octet = 0;
+        const auto parsed = std::from_chars(part.data(), part.data() + part.size(), octet);
+        if (part.empty() || (part.size() > 1 && part.front() == '0') ||
+            parsed.ec != std::errc{} || parsed.ptr != part.data() + part.size() || octet > 255)
+        {
+            return false;
+        }
+        nonzero = nonzero || octet != 0;
+        broadcast = broadcast && octet == 255;
+        start = end == std::string_view::npos ? value.size() : end + 1;
+    }
+    return nonzero && !broadcast;
+}
+
 std::optional<PluginConfig> ParsePluginConfig(const std::string& configJson)
 {
-    auto gameServerId = ExtractJsonStringValue(configJson, "gameServerId");
-    auto ingestBaseUrl = ExtractJsonStringValue(configJson, "ingestBaseUrl");
-    auto ingestSubscriptionKey = ExtractJsonStringValue(configJson, "ingestSubscriptionKey");
-    auto gameType = ExtractJsonStringValue(configJson, "gameType");
+    const auto document = RulesJsonReader::Parse(configJson);
+    if (!document || document->Type != RulesJson::Kind::Object)
+    {
+        return std::nullopt;
+    }
+    auto gameServerId = document->String("gameServerId");
+    auto ingestBaseUrl = document->String("ingestBaseUrl");
+    auto ingestSubscriptionKey = document->String("ingestSubscriptionKey");
+    auto gameType = document->String("gameType");
     auto portalPluginHealthEnabled = ExtractJsonBoolValue(configJson, "portalPluginHealthEnabled");
     auto portalPluginHealthMinPower = ExtractJsonIntValue(configJson, "portalPluginHealthMinPower");
 
@@ -554,6 +599,22 @@ std::optional<PluginConfig> ParsePluginConfig(const std::string& configJson)
         config.PortalPluginHealthMinPower = std::clamp(*portalPluginHealthMinPower, 1, 100);
     }
 
+    config.EndpointGuardConfigured = document->Find("expectedBindIp") || document->Find("expectedListenPort");
+    if (config.EndpointGuardConfigured)
+    {
+        const auto ip = document->String("expectedBindIp");
+        const auto port = document->Integer("expectedListenPort");
+        config.ExpectedBindIp = ip ? *ip : "<missing or invalid>";
+        if (port && *port >= 1 && *port <= 65535)
+        {
+            config.ExpectedListenPort = static_cast<int>(*port);
+        }
+        if (!ip || !IsSpecificIpv4Literal(*ip) || !config.ExpectedListenPort)
+        {
+            config.EndpointGuardConfigError =
+                "expectedBindIp and expectedListenPort must both be configured as a specific numeric IPv4 address and integer port 1-65535";
+        }
+    }
     return config;
 }
 
@@ -863,6 +924,7 @@ void PluginRuntime::Tick(ICod4xHost& host)
         RefreshChatPrefix(host, nowUnixSeconds);
     }
 
+    RefreshEndpointGuard(host);
     EnforceCachedBansForChangedIdentities(host);
 
     if (IsIngestConfigured() && nowUnixSeconds >= nextServerStatusUnixSeconds)
@@ -899,6 +961,7 @@ void PluginRuntime::Shutdown(ICod4xHost& host)
 
 void PluginRuntime::HandlePlayerConnect(ICod4xHost& host, int slot, std::string_view ipAddress)
 {
+    const bool endpointAllowed = RefreshEndpointGuard(host);
     if (!loadedConfig.has_value() || slot < 0)
     {
         return;
@@ -923,6 +986,7 @@ void PluginRuntime::HandlePlayerConnect(ICod4xHost& host, int slot, std::string_
     {
         playerState.ConnectionGeneration = ++nextConnectionGeneration;
         playerState.ConnectionId = GenerateMessageId();
+        playerState.PortalAdmissionSuppressed = !endpointAllowed;
     }
 
     // Only overwrite a previously captured IP when we have a real address for this slot.
@@ -936,6 +1000,11 @@ void PluginRuntime::HandlePlayerConnect(ICod4xHost& host, int slot, std::string_
         if (newlyResolved)
         {
             ++playerState.IpRevision;
+            if (!endpointAllowed)
+            {
+                playerState.LastRulesEvaluationIp = normalizedIp;
+                playerState.GuidOnlyEvaluationQueued = true;
+            }
         }
         const auto liveId = host.GetPlayerId(slot);
         if (newlyResolved && !playerState.PlayerGuid.empty() && liveId != 0 &&
@@ -967,6 +1036,7 @@ void PluginRuntime::HandlePlayerConnect(ICod4xHost& host, int slot, std::string_
 
 void PluginRuntime::HandlePlayerConnected(ICod4xHost& host, int slot)
 {
+    RefreshEndpointGuard(host);
     if (!loadedConfig.has_value() || slot < 0 || slot >= host.GetSlotCount())
     {
         return;
@@ -979,6 +1049,14 @@ void PluginRuntime::HandlePlayerConnected(ICod4xHost& host, int slot)
 
     if (!IsIngestConfigured())
     {
+        if (!IsPortalEndpointAllowed())
+        {
+            auto& state = connectedPlayers[slot];
+            if (state.ConnectedObservationId.empty())
+            {
+                state.PortalAdmissionSuppressed = true;
+            }
+        }
         return;
     }
 
@@ -1040,6 +1118,11 @@ void PluginRuntime::HandlePlayerConnected(ICod4xHost& host, int slot)
     if (playerState.ConnectedAtUnixSeconds == 0)
     {
         playerState.ConnectedAtUnixSeconds = nowUnixSeconds;
+    }
+
+    if (playerState.PortalAdmissionSuppressed)
+    {
+        return;
     }
 
     std::string playtimeFields;
@@ -1176,7 +1259,8 @@ void PluginRuntime::HandleClientAuthorized(ICod4xHost& host)
 
 void PluginRuntime::HandlePlayerDisconnected(ICod4xHost& host, int slot)
 {
-    if (!loadedConfig.has_value() || !IsIngestConfigured() || slot < 0)
+    RefreshEndpointGuard(host);
+    if (!loadedConfig.has_value() || slot < 0)
     {
         return;
     }
@@ -1287,6 +1371,7 @@ void PluginRuntime::HandlePlayerDisconnected(ICod4xHost& host, int slot)
 
 void PluginRuntime::HandleChatMessage(ICod4xHost& host, int slot, std::string_view message, bool teamMessage)
 {
+    RefreshEndpointGuard(host);
     if (slot < 0)
     {
         return;
@@ -1407,6 +1492,7 @@ void PluginRuntime::HandleClientCommand(ICod4xHost& host, int slot, std::string_
 
 void PluginRuntime::HandlePortalPluginHealthCommand(ICod4xHost& host, int invokerSlot)
 {
+    RefreshEndpointGuard(host);
     const std::int64_t nowUnixSeconds = host.GetUnixTimeSeconds();
     const std::vector<std::string> reportLines = BuildPortalPluginHealthReportLines(nowUnixSeconds);
 
@@ -1434,6 +1520,7 @@ void PluginRuntime::HandlePortalPluginHealthCommand(ICod4xHost& host, int invoke
 
 void PluginRuntime::HandleServerSpawned(ICod4xHost& host)
 {
+    RefreshEndpointGuard(host);
     if (!loadedConfig.has_value() || !IsIngestConfigured())
     {
         return;
@@ -1468,6 +1555,7 @@ void PluginRuntime::HandleServerSpawned(ICod4xHost& host)
 
 void PluginRuntime::HandleServerExited(ICod4xHost& host)
 {
+    RefreshEndpointGuard(host);
     // Preserve the once-per-connection guard across the level boundary (players carry over a map
     // rotation without an OnPlayerDC), but prune GUIDs no longer present (e.g. a missed OnPlayerDC)
     // so the set cannot grow unbounded.
@@ -1477,6 +1565,10 @@ void PluginRuntime::HandleServerExited(ICod4xHost& host)
     for (auto& [slot, state] : connectedPlayers)
     {
         const auto liveId = host.GetPlayerId(slot);
+        if (state.PlayerGuid.empty() && state.PortalAdmissionSuppressed && liveId != 0)
+        {
+            state.PlayerGuid = std::to_string(liveId);
+        }
         if (!state.PlayerGuid.empty() && (liveId == 0 || state.PlayerGuid == std::to_string(liveId)))
         {
             stillConnected.insert(state.PlayerGuid);
@@ -1618,7 +1710,8 @@ void PluginRuntime::HandlePlayerBanRemoved(std::uint64_t playerId)
     nextBanSyncUnixSeconds.store(0, std::memory_order_relaxed);
 }
 
-bool PluginRuntime::TryFindPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId) const
+bool PluginRuntime::TryFindPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId,
+    const ICod4xHost* host) const
 {
     const std::string playerGuid = BuildPlayerGuidKey(playerId);
     if (playerGuid.empty() && steamId == 0)
@@ -1630,7 +1723,8 @@ bool PluginRuntime::TryFindPlayerBanMessage(std::uint64_t playerId, std::string&
     const auto nowTicks = utcTicksClock();
 
     const auto portalIt = activeBanMessagesByPlayerGuid.find(playerGuid);
-    if (portalIt != activeBanMessagesByPlayerGuid.end() &&
+    const bool allowPortalBans = IsPortalEndpointAllowed(host);
+    if (allowPortalBans && portalIt != activeBanMessagesByPlayerGuid.end() &&
         (!portalIt->second.ExpiresUnixTicks || *portalIt->second.ExpiresUnixTicks > nowTicks))
     {
         message = portalIt->second.Message.empty() ? std::string(kDefaultBanMessage) : portalIt->second.Message;
@@ -1652,7 +1746,7 @@ bool PluginRuntime::TryFindPlayerBanMessage(std::uint64_t playerId, std::string&
         }
     }
 
-    if (steamId != 0)
+    if (allowPortalBans && steamId != 0)
     {
         const auto steamBan = activeBanExpiriesBySteamId.find(steamId);
         if (steamBan != activeBanExpiriesBySteamId.end())
@@ -1672,7 +1766,8 @@ bool PluginRuntime::TryFindPlayerBanMessage(std::uint64_t playerId, std::string&
     return false;
 }
 
-bool PluginRuntime::TryGetPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId) const
+bool PluginRuntime::TryGetPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId,
+    const ICod4xHost* host) const
 {
     banStatusCheckCount.fetch_add(1, std::memory_order_relaxed);
     if (playerId == 0)
@@ -1680,12 +1775,13 @@ bool PluginRuntime::TryGetPlayerBanMessage(std::uint64_t playerId, std::string& 
         banStatusZeroPlayerIdCount.fetch_add(1, std::memory_order_relaxed);
     }
 
-    const bool found = TryFindPlayerBanMessage(playerId, message, steamId);
+    const bool found = TryFindPlayerBanMessage(playerId, message, steamId, host);
     (found ? banStatusHitCount : banStatusMissCount).fetch_add(1, std::memory_order_relaxed);
     return found;
 }
 
-bool PluginRuntime::TryGetAuthenticatedPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId) const
+bool PluginRuntime::TryGetAuthenticatedPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId,
+    const ICod4xHost* host) const
 {
     authenticatedBanCheckCount.fetch_add(1, std::memory_order_relaxed);
     if (playerId == 0)
@@ -1693,7 +1789,7 @@ bool PluginRuntime::TryGetAuthenticatedPlayerBanMessage(std::uint64_t playerId, 
         authenticatedBanZeroPlayerIdCount.fetch_add(1, std::memory_order_relaxed);
     }
 
-    const bool found = TryFindPlayerBanMessage(playerId, message, steamId);
+    const bool found = TryFindPlayerBanMessage(playerId, message, steamId, host);
     (found ? authenticatedBanHitCount : authenticatedBanMissCount).fetch_add(1, std::memory_order_relaxed);
     return found;
 }
@@ -1826,17 +1922,21 @@ bool PluginRuntime::TryLoadConfig(ICod4xHost& host, std::int64_t nowUnixSeconds)
     if (!parsedConfig.has_value())
     {
         logConfigIssue(
-            "plugin config is invalid; expected tenantId, clientId, clientSecret, repositoryApiBaseUrl, repositoryApiResource, and gameServerId");
+            "plugin config is invalid; expected a valid JSON object with ingestBaseUrl, ingestSubscriptionKey, and gameServerId");
         return false;
     }
 
-    loadedConfig = parsedConfig;
+    {
+        std::lock_guard<std::mutex> guard(activeBanCacheMutex);
+        loadedConfig = parsedConfig;
+    }
     serverContext.GameServerId = loadedConfig->GameServerId;
     serverContext.LastRefreshUnixSeconds = nowUnixSeconds;
     lastConfigLoadError.clear();
     nextConfigLoadAttemptUnixSeconds = nowUnixSeconds;
     nextBanSyncUnixSeconds.store(nowUnixSeconds, std::memory_order_relaxed);
     repositoryConfigWarningLogged = false;
+    RefreshEndpointGuard(host);
     UpdateChatPrefix(host, configJson, true);
     RefreshChatPrefix(host, nowUnixSeconds);
     LogInfo(host, "plugin config loaded for gameServerId " + loadedConfig->GameServerId);
@@ -1845,12 +1945,128 @@ bool PluginRuntime::TryLoadConfig(ICod4xHost& host, std::int64_t nowUnixSeconds)
 
 bool PluginRuntime::IsIngestConfigured() const
 {
-    return loadedConfig.has_value() && !loadedConfig->IngestBaseUrl.empty() && !loadedConfig->IngestSubscriptionKey.empty() &&
+    return IsPortalEndpointAllowed() && loadedConfig.has_value() && !loadedConfig->IngestBaseUrl.empty() && !loadedConfig->IngestSubscriptionKey.empty() &&
         !loadedConfig->GameType.empty();
+}
+
+bool PluginRuntime::IsPortalEndpointAllowed(const ICod4xHost* host) const
+{
+    if (!portalIoAllowed.load(std::memory_order_relaxed))
+    {
+        return false;
+    }
+    if (!host || !loadedConfig || !loadedConfig->EndpointGuardConfigured)
+    {
+        return true;
+    }
+    // Auth hooks may run off the frame thread: read current cvars without mutating runtime state.
+    const auto ip = host->GetCvarString("net_ip");
+    const auto port = ParseListenPort(host->GetCvarString("net_port"));
+    return IsSpecificIpv4Literal(ip) && ip == loadedConfig->ExpectedBindIp &&
+        port && port == loadedConfig->ExpectedListenPort;
+}
+
+bool PluginRuntime::RefreshEndpointGuard(ICod4xHost& host)
+{
+    if (!loadedConfig)
+    {
+        return false;
+    }
+    std::string status = "Unguarded";
+    std::string error;
+    bool allowed = true;
+    if (loadedConfig->EndpointGuardConfigured)
+    {
+        observedBindIp = host.GetCvarString("net_ip");
+        observedListenPort = host.GetCvarString("net_port");
+        const auto port = ParseListenPort(observedListenPort);
+        allowed = false;
+        if (!loadedConfig->EndpointGuardConfigError.empty())
+        {
+            status = "InvalidConfig";
+            error = loadedConfig->EndpointGuardConfigError;
+        }
+        else if (!IsSpecificIpv4Literal(observedBindIp) || !port)
+        {
+            status = "Unverifiable";
+            error = "current net_ip/net_port must be a specific numeric IPv4 address and port 1-65535";
+        }
+        else if (observedBindIp != loadedConfig->ExpectedBindIp || port != loadedConfig->ExpectedListenPort)
+        {
+            status = "Mismatch";
+            error = "current net_ip/net_port do not match the configured expected endpoint";
+        }
+        else
+        {
+            status = "Matched";
+            allowed = true;
+        }
+    }
+    const bool previouslyAllowed = portalIoAllowed.exchange(allowed, std::memory_order_relaxed);
+    if (status != endpointGuardStatus || error != endpointGuardError)
+    {
+        const std::string message = "endpoint copy guard: " + status +
+            " expectedBindIp=" + RulesJson::Quote(loadedConfig->ExpectedBindIp.substr(0, 64)) +
+            " expectedListenPort=" + (loadedConfig->ExpectedListenPort ? std::to_string(*loadedConfig->ExpectedListenPort) : "<unset>") +
+            " observedNetIp=" + RulesJson::Quote(observedBindIp.substr(0, 64)) +
+            " observedNetPort=" + RulesJson::Quote(observedListenPort.substr(0, 32)) +
+            " outboundBlocked=" + (allowed ? "false" : "true") +
+            (error.empty() ? "" : " error=" + error);
+        if (allowed)
+        {
+            LogInfo(host, message);
+        }
+        else
+        {
+            LogError(host, message);
+        }
+        endpointGuardStatus = std::move(status);
+        endpointGuardError = std::move(error);
+    }
+    if (!allowed && previouslyAllowed)
+    {
+        CancelPortalWork(host);
+    }
+    if (allowed && !previouslyAllowed)
+    {
+        observedBanIdentitiesBySlot.clear();
+        nextBanSyncUnixSeconds.store(0, std::memory_order_relaxed);
+    }
+    return allowed;
+}
+
+void PluginRuntime::CancelPortalWork(ICod4xHost& host)
+{
+    if (rulesEvaluationRequest || rulesOutcomeRequest || !pendingRulesOutcomes.empty() || !pendingRulesPolls.empty())
+    {
+        LogError(host, "Endpoint copy guard blocked unresolved rules work; cloud reconciliation may be required");
+    }
+    ResetRulesEvaluation(host);
+    for (auto* request : {rulesOutcomeRequest, ingestRequest, banSyncRequest})
+    {
+        if (request) host.EndHttpRequest(request);
+    }
+    rulesOutcomeRequest = nullptr;
+    ingestRequest = nullptr;
+    banSyncRequest = nullptr;
+    ingestStage = IngestStage::Idle;
+    banSyncStage = BanSyncStage::Idle;
+    ingestBatchQueueName.clear();
+    ingestBatchPayload.clear();
+    ingestBatchMessageIds.clear();
+    bufferedEvents.clear();
+    pendingActiveBanMessagesByPlayerGuid.clear();
+    activeBanFetchSkipEntries = 0;
+    pendingRulesEvaluations.clear();
+    pendingRulesPolls.clear();
 }
 
 void PluginRuntime::AdvanceIngest(ICod4xHost& host, std::int64_t nowUnixSeconds)
 {
+    if (!RefreshEndpointGuard(host))
+    {
+        return;
+    }
     if (!loadedConfig.has_value())
     {
         return;
@@ -1884,6 +2100,10 @@ void PluginRuntime::AdvanceIngest(ICod4xHost& host, std::int64_t nowUnixSeconds)
 
         HttpResponse response;
         const HttpRequestStatus status = host.PollHttpRequest(ingestRequest, response);
+        if (!RefreshEndpointGuard(host))
+        {
+            return;
+        }
         if (status == HttpRequestStatus::Pending)
         {
             if (nowUnixSeconds - ingestRequestStartedUnixSeconds >= kIngestRequestDeadlineSeconds)
@@ -1960,6 +2180,10 @@ void PluginRuntime::AdvanceIngest(ICod4xHost& host, std::int64_t nowUnixSeconds)
 
 bool PluginRuntime::StartIngestBatchRequest(ICod4xHost& host, std::int64_t nowUnixSeconds)
 {
+    if (!RefreshEndpointGuard(host))
+    {
+        return false;
+    }
     if (bufferedEvents.empty())
     {
         ingestStage = IngestStage::Idle;
@@ -2013,6 +2237,10 @@ bool PluginRuntime::StartIngestBatchRequest(ICod4xHost& host, std::int64_t nowUn
             " eventCount=" + std::to_string(ingestBatchMessageIds.size()) +
             " payloadBytes=" + std::to_string(ingestBatchPayload.size()));
 
+    if (!RefreshEndpointGuard(host))
+    {
+        return false;
+    }
     ingestRequest = host.BeginHttpRequest(requestUrl, "POST", ingestBatchPayload, headers);
     if (ingestRequest == nullptr)
     {
@@ -2099,12 +2327,16 @@ void PluginRuntime::AbortIngest(ICod4xHost& host, std::int64_t nowUnixSeconds, s
 
 bool PluginRuntime::IsRepositoryConfigured() const
 {
-    return loadedConfig.has_value() && !loadedConfig->IngestBaseUrl.empty() &&
+    return IsPortalEndpointAllowed() && loadedConfig.has_value() && !loadedConfig->IngestBaseUrl.empty() &&
         !loadedConfig->IngestSubscriptionKey.empty() && !loadedConfig->GameServerId.empty();
 }
 
 void PluginRuntime::AdvanceBanSync(ICod4xHost& host, std::int64_t nowUnixSeconds)
 {
+    if (!RefreshEndpointGuard(host))
+    {
+        return;
+    }
     if (!loadedConfig.has_value())
     {
         return;
@@ -2133,6 +2365,10 @@ void PluginRuntime::AdvanceBanSync(ICod4xHost& host, std::int64_t nowUnixSeconds
 
         HttpResponse response;
         const HttpRequestStatus status = host.PollHttpRequest(banSyncRequest, response);
+        if (!RefreshEndpointGuard(host))
+        {
+            return;
+        }
         if (status == HttpRequestStatus::Pending)
         {
             if (nowUnixSeconds - banSyncRequestStartedUnixSeconds >= kBanSyncRequestDeadlineSeconds)
@@ -2258,6 +2494,10 @@ void PluginRuntime::AdvanceBanSync(ICod4xHost& host, std::int64_t nowUnixSeconds
 
             for (const auto& playerGuid : liftedBanGuids)
             {
+                if (!RefreshEndpointGuard(host))
+                {
+                    return;
+                }
                 // Deferred via the engine command buffer; safe/idempotent (silent if no record) and
                 // also clears the short-lived engine IP ban associated with the original ban.
                 host.ExecuteServerCommand("unban " + playerGuid);
@@ -2327,10 +2567,11 @@ void PluginRuntime::EnforceCachedBansForChangedIdentities(ICod4xHost& host)
 
 bool PluginRuntime::EnforceCachedBanForPlayer(ICod4xHost& host, int slot)
 {
+    RefreshEndpointGuard(host);
     const auto playerId = host.GetPlayerId(slot);
     const auto steamId = host.GetPlayerSteamId(slot);
     std::string banMessage;
-    if (!TryFindPlayerBanMessage(playerId, banMessage, steamId))
+    if (!TryFindPlayerBanMessage(playerId, banMessage, steamId, &host))
     {
         return false;
     }
@@ -2344,6 +2585,10 @@ bool PluginRuntime::EnforceCachedBanForPlayer(ICod4xHost& host, int slot)
 
 bool PluginRuntime::StartActiveBanFetchRequest(ICod4xHost& host, std::int64_t nowUnixSeconds, int skipEntries)
 {
+    if (!RefreshEndpointGuard(host))
+    {
+        return false;
+    }
     const std::string gameType = loadedConfig->GameType.empty() ? "CallOfDuty4x" : loadedConfig->GameType;
     const std::string requestUrl = loadedConfig->IngestBaseUrl +
         "/active-bans?gameType=" + UrlEncode(gameType) +
@@ -2485,6 +2730,12 @@ void PluginRuntime::FlushServerStatusSnapshot(ICod4xHost& host, std::int64_t now
         if (!state.PlayerGuid.empty() && state.PlayerGuid != currentGuid)
         {
             state = ConnectedPlayerState{};
+        }
+
+        const auto prior = playersAtLevelExit.find(slot);
+        if (prior != playersAtLevelExit.end() && prior->second.PlayerGuid == currentGuid)
+        {
+            state.PortalAdmissionSuppressed = state.PortalAdmissionSuppressed || prior->second.PortalAdmissionSuppressed;
         }
 
         state.SlotId = slot;
@@ -2785,6 +3036,10 @@ std::string PluginRuntime::GetServerMod(ICod4xHost& host) const
 
 void PluginRuntime::BufferEvent(std::string queueName, std::string payloadJson, std::string messageId, std::int64_t nowUnixSeconds)
 {
+    if (!IsPortalEndpointAllowed())
+    {
+        return;
+    }
     if (queueName.empty() || payloadJson.empty())
     {
         return;
@@ -3196,6 +3451,17 @@ std::vector<std::string> PluginRuntime::BuildPortalPluginHealthReportLines(std::
     }
 
     lines.push_back(std::move(identityLine));
+    lines.push_back("endpointGuard=" + endpointGuardStatus +
+        " endpointGuardConfigured=" + std::string(loadedConfig && loadedConfig->EndpointGuardConfigured ? "true" : "false") +
+        " outboundBlocked=" + std::string(IsPortalEndpointAllowed() ? "false" : "true") +
+        " expectedBindIp=" + RulesJson::Quote(loadedConfig ? loadedConfig->ExpectedBindIp.substr(0, 64) : "") +
+        " expectedListenPort=" + (loadedConfig && loadedConfig->ExpectedListenPort ? std::to_string(*loadedConfig->ExpectedListenPort) : "<unset>") +
+        " observedNetIp=" + RulesJson::Quote(observedBindIp.substr(0, 64)) +
+        " observedNetPort=" + RulesJson::Quote(observedListenPort.substr(0, 32)));
+    if (!endpointGuardError.empty())
+    {
+        lines.push_back("endpointGuardError=" + endpointGuardError);
+    }
     lines.push_back("rulesProtocolVersion=1 nativeCapabilities=cod4x.player.drop,cod4x.chat.public,cod4x.chat.private,"
                     "cod4x.chat.private.recipient,cod4x.chat.fragments");
     lines.push_back("rulesPendingTriggers=" + std::to_string(pendingRulesEvaluations.size()) +
@@ -3375,14 +3641,15 @@ void NotifyPlayerBanRemoved(std::uint64_t playerId)
     g_runtime.HandlePlayerBanRemoved(playerId);
 }
 
-bool TryGetPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId)
+bool TryGetPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId, const ICod4xHost* host)
 {
-    return g_runtime.TryGetPlayerBanMessage(playerId, message, steamId);
+    return g_runtime.TryGetPlayerBanMessage(playerId, message, steamId, host);
 }
 
-bool TryGetAuthenticatedPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId)
+bool TryGetAuthenticatedPlayerBanMessage(std::uint64_t playerId, std::string& message, std::uint64_t steamId,
+    const ICod4xHost* host)
 {
-    return g_runtime.TryGetAuthenticatedPlayerBanMessage(playerId, message, steamId);
+    return g_runtime.TryGetAuthenticatedPlayerBanMessage(playerId, message, steamId, host);
 }
 
 std::string RenderServerBanListDump()

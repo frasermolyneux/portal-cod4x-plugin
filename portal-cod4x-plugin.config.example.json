@@ -4,5 +4,7 @@
     "gameServerId": "11111111-2222-3333-4444-555555555555",
     "gameType": "CallOfDuty4x",
     "refreshIntervalSeconds": 120,
+    "expectedBindIp": "192.0.2.10",
+    "expectedListenPort": 28960,
     "agentName": "^4[^1>XI< BOT^4]^7"
 }
