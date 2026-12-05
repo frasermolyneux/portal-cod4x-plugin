@@ -3036,11 +3036,11 @@ void TickFrames(portal_cod4x::PluginRuntime& runtime, FakeHost& host, int frames
 }
 
 constexpr std::string_view kEndpointGuardFields =
-    ",\"expectedBindIp\":\"74.91.116.93\",\"expectedListenPort\":28960";
+    ",\"expectedBindIp\":\"192.0.2.10\",\"expectedListenPort\":28960";
 
 void ConfigureGuardedEndpoint(FakeHost& host)
 {
-    host.CvarValues["net_ip"] = "74.91.116.93";
+    host.CvarValues["net_ip"] = "192.0.2.10";
     host.CvarValues["net_port"] = "28960";
 }
 
@@ -3054,7 +3054,7 @@ bool HasLog(const FakeHost& host, std::string_view text)
 void Runtime_EndpointGuardValidatesPairAndKeepsLegacyUnguarded()
 {
     for (const auto* fields : {
-        ",\"expectedBindIp\":\"74.91.116.93\"",
+        ",\"expectedBindIp\":\"192.0.2.10\"",
         ",\"expectedListenPort\":28960",
         ",\"expectedBindIp\":null,\"expectedListenPort\":28960",
         ",\"expectedBindIp\":42,\"expectedListenPort\":28960",
@@ -3062,18 +3062,18 @@ void Runtime_EndpointGuardValidatesPairAndKeepsLegacyUnguarded()
         ",\"expectedBindIp\":\"255.255.255.255\",\"expectedListenPort\":28960",
         ",\"expectedBindIp\":\"example.test\",\"expectedListenPort\":28960",
         ",\"expectedBindIp\":\"::1\",\"expectedListenPort\":28960",
-        ",\"expectedBindIp\":\"074.91.116.93\",\"expectedListenPort\":28960",
-        ",\"expectedBindIp\":\"74.91.116.256\",\"expectedListenPort\":28960",
-        ",\"expectedBindIp\":\"74.91.116\",\"expectedListenPort\":28960",
-        ",\"expectedBindIp\":\"74..116.93\",\"expectedListenPort\":28960",
-        ",\"expectedBindIp\":\"74.91.116.93 \",\"expectedListenPort\":28960",
-        ",\"expectedBindIp\":\"74.91.116.93\",\"expectedListenPort\":\"28960\"",
-        ",\"expectedBindIp\":\"74.91.116.93\",\"expectedListenPort\":28960.0",
-        ",\"expectedBindIp\":\"74.91.116.93\",\"expectedListenPort\":null",
-        ",\"expectedBindIp\":\"74.91.116.93\",\"expectedListenPort\":{}",
-        ",\"expectedBindIp\":\"74.91.116.93\",\"expectedListenPort\":0",
-        ",\"expectedBindIp\":\"74.91.116.93\",\"expectedListenPort\":-1",
-        ",\"expectedBindIp\":\"74.91.116.93\",\"expectedListenPort\":65536"})
+        ",\"expectedBindIp\":\"192.00.2.10\",\"expectedListenPort\":28960",
+        ",\"expectedBindIp\":\"192.0.2.256\",\"expectedListenPort\":28960",
+        ",\"expectedBindIp\":\"192.0.2\",\"expectedListenPort\":28960",
+        ",\"expectedBindIp\":\"192..2.10\",\"expectedListenPort\":28960",
+        ",\"expectedBindIp\":\"192.0.2.10 \",\"expectedListenPort\":28960",
+        ",\"expectedBindIp\":\"192.0.2.10\",\"expectedListenPort\":\"28960\"",
+        ",\"expectedBindIp\":\"192.0.2.10\",\"expectedListenPort\":28960.0",
+        ",\"expectedBindIp\":\"192.0.2.10\",\"expectedListenPort\":null",
+        ",\"expectedBindIp\":\"192.0.2.10\",\"expectedListenPort\":{}",
+        ",\"expectedBindIp\":\"192.0.2.10\",\"expectedListenPort\":0",
+        ",\"expectedBindIp\":\"192.0.2.10\",\"expectedListenPort\":-1",
+        ",\"expectedBindIp\":\"192.0.2.10\",\"expectedListenPort\":65536"})
     {
         const auto config = WriteRuntimeConfig("endpoint-invalid", std::nullopt, fields);
         FakeHost host;
@@ -3096,7 +3096,7 @@ void Runtime_EndpointGuardValidatesPairAndKeepsLegacyUnguarded()
     for (const int port : {1, 65535})
     {
         const auto config = WriteRuntimeConfig("endpoint-port-boundary", std::nullopt,
-            ",\"expectedBindIp\":\"74.91.116.93\",\"expectedListenPort\":" + std::to_string(port));
+            ",\"expectedBindIp\":\"192.0.2.10\",\"expectedListenPort\":" + std::to_string(port));
         FakeHost host;
         ConfigureGuardedEndpoint(host);
         host.CvarValues["net_port"] = std::to_string(port);
@@ -3109,7 +3109,7 @@ void Runtime_EndpointGuardValidatesPairAndKeepsLegacyUnguarded()
         RemoveTestConfig(config);
     }
 
-    for (const auto* fields : {"", ",\"expectedBindIp\":\"74.91.116.93\",\"expectedBindIp\":\"74.91.116.94\",\"expectedListenPort\":28960"})
+    for (const auto* fields : {"", ",\"expectedBindIp\":\"192.0.2.10\",\"expectedBindIp\":\"192.0.2.11\",\"expectedListenPort\":28960"})
     {
         const auto config = WriteRuntimeConfig("endpoint-legacy-or-duplicate", std::nullopt, fields);
         FakeHost host;
@@ -3149,9 +3149,9 @@ void Runtime_EndpointGuardRevalidatesCurrentValuesAndRecovers()
 
     for (const auto& endpoint : std::vector<std::pair<std::string, std::string>>{
         {"0.0.0.0", "28960"}, {"example.test", "28960"}, {"::", "28960"},
-        {"74.91.116.93", ""}, {"74.91.116.93", "0"}, {"74.91.116.93", "28960^7"},
-        {"74.91.116.93", "28960x"}, {"74.91.116.93", "65536"},
-        {"74.91.116.94", "28960"}, {"74.91.116.93", "28961"}})
+        {"192.0.2.10", ""}, {"192.0.2.10", "0"}, {"192.0.2.10", "28960^7"},
+        {"192.0.2.10", "28960x"}, {"192.0.2.10", "65536"},
+        {"192.0.2.11", "28960"}, {"192.0.2.10", "28961"}})
     {
         host.CvarValues["net_ip"] = endpoint.first;
         host.CvarValues["net_port"] = endpoint.second;
@@ -3167,7 +3167,7 @@ void Runtime_EndpointGuardRevalidatesCurrentValuesAndRecovers()
     TickFrames(runtime, host);
     runtime.HandlePortalPluginHealthCommand(host, -1);
     Assert(!host.Requests.empty() && HasLog(host, "endpointGuard=Matched") &&
-        HasLog(host, "expectedBindIp=\"74.91.116.93\" expectedListenPort=28960 observedNetIp=\"74.91.116.93\" observedNetPort=\"28960\""),
+        HasLog(host, "expectedBindIp=\"192.0.2.10\" expectedListenPort=28960 observedNetIp=\"192.0.2.10\" observedNetPort=\"28960\""),
         "Matching current cvars must recover without reload and health must show expected versus observed");
     Assert(std::none_of(host.Requests.begin(), host.Requests.end(), [](const auto& request) {
         return request.Body.find("wrong endpoint chat") != std::string::npos;
@@ -3223,7 +3223,7 @@ void Runtime_EndpointGuardCancelsResponsesAndPreservesLocalBans()
     cached.Initialize(cachedHost, "0.4.0");
     TickFrames(cached, cachedHost);
     Assert(cached.TryGetPlayerBanMessage(42, reason), "Test must load Portal cache while matched");
-    cachedHost.CvarValues["net_ip"] = "74.91.116.94";
+    cachedHost.CvarValues["net_ip"] = "192.0.2.11";
     Assert(!cached.TryGetPlayerBanMessage(42, reason, 0, &cachedHost) &&
         !cached.TryGetAuthenticatedPlayerBanMessage(999, reason, 101, &cachedHost),
         "Auth hooks must recheck current cvars before the next frame, for both player-ID and Steam bans");
@@ -3263,12 +3263,12 @@ void Runtime_EndpointGuardStopsRemainingEffectsAndOutcomeResponses()
         if (changeDuringOutcome)
         {
             host.OnPoll = [&](std::string_view url) {
-                if (url.ends_with("/outcomes")) host.CvarValues["net_ip"] = "74.91.116.94";
+                if (url.ends_with("/outcomes")) host.CvarValues["net_ip"] = "192.0.2.11";
             };
         }
         else
         {
-            host.OnChat = [&](int) { host.CvarValues["net_ip"] = "74.91.116.94"; };
+            host.OnChat = [&](int) { host.CvarValues["net_ip"] = "192.0.2.11"; };
         }
         runtime.HandlePlayerConnect(host, 2, "198.51.100.10");
         runtime.HandlePlayerConnected(host, 2);
@@ -3280,6 +3280,80 @@ void Runtime_EndpointGuardStopsRemainingEffectsAndOutcomeResponses()
         runtime.Shutdown(host);
         RemoveTestConfig(config);
     }
+}
+
+void Runtime_EndpointGuardDoesNotReplayAuthorizationWhileBlocked()
+{
+    const auto config = WriteRuntimeConfig("endpoint-authorized-blocked", std::nullopt, kEndpointGuardFields);
+    FakeHost host;
+    ConfigureTestPlayer(host);
+    ConfigureGuardedEndpoint(host);
+    host.CvarValues["net_port"] = "28961";
+    portal_cod4x::PluginRuntime runtime(config.string());
+    runtime.Initialize(host, "0.4.0");
+    runtime.HandlePlayerConnect(host, 2, "198.51.100.10");
+    runtime.HandleClientAuthorized(host);
+    TickFrames(runtime, host);
+    Assert(host.Requests.empty(), "Late authorization while mismatched must remain local");
+    ConfigureGuardedEndpoint(host);
+    runtime.Tick(host);
+    Assert(std::none_of(host.Requests.begin(), host.Requests.end(), [](const auto& request) {
+        return request.Url.ends_with("/rules/evaluate");
+    }), "Recovery must not submit a rules trigger queued by a blocked authorization callback");
+    runtime.Shutdown(host);
+    RemoveTestConfig(config);
+}
+
+void Runtime_EndpointGuardDisconnectRetiresConnectionDuringLockout()
+{
+    const auto config = WriteRuntimeConfig("endpoint-disconnect-blocked", std::nullopt, kEndpointGuardFields);
+    FakeHost host;
+    ConfigureTestPlayer(host);
+    ConfigureGuardedEndpoint(host);
+    host.HoldRulesOutcome = true;
+    RulesJson originalTrigger;
+    RulesJson recoveredTrigger;
+    int evaluations = 0;
+    host.ResponseFactory = [&](const auto& request) -> portal_cod4x::HttpResponse {
+        if (request.Url.ends_with("/evaluate"))
+        {
+            ++evaluations;
+            const auto trigger = *RulesJsonReader::Parse(request.Body);
+            if (evaluations == 1)
+            {
+                originalTrigger = trigger;
+                return {200, RulesReply(CommandForTrigger(trigger, "PrivateMessage").Dump())};
+            }
+            recoveredTrigger = trigger;
+            return {200, RulesReply()};
+        }
+        return {200, RulesReply(CommandForTrigger(originalTrigger, "DropPlayer",
+            "aaaaaaaa-bbbb-cccc-dddd-000000000002").Dump())};
+    };
+    portal_cod4x::PluginRuntime runtime(config.string());
+    runtime.Initialize(host, "0.4.0");
+    runtime.HandlePlayerConnect(host, 2, "198.51.100.10");
+    runtime.HandlePlayerConnected(host, 2);
+    TickFrames(runtime, host, 3);
+    Assert(host.PrivateMessages.size() == 1 && host.OpenRequests > 0,
+        "Test must retain a dispatched old-connection outcome");
+    host.CvarValues["net_port"] = "28961";
+    runtime.HandlePlayerDisconnected(host, 2);
+    runtime.HandlePlayerConnect(host, 2, "198.51.100.10");
+    runtime.HandleClientAuthorized(host);
+    ConfigureGuardedEndpoint(host);
+    host.HoldRulesOutcome = false;
+    host.CurrentTime += 1;
+    runtime.Tick(host);
+    runtime.HandlePlayerConnected(host, 2);
+    TickFrames(runtime, host, 12);
+    Assert(evaluations == 2 &&
+        originalTrigger.String("connectionId") != recoveredTrigger.String("connectionId") &&
+        originalTrigger.Unsigned("connectionGeneration") != recoveredTrigger.Unsigned("connectionGeneration") &&
+        host.DroppedPlayers.empty(),
+        "Same-player reconnect during lockout needs a fresh connection and must reject retained old-connection effects");
+    runtime.Shutdown(host);
+    RemoveTestConfig(config);
 }
 
 void Runtime_RulesTriggerCapabilitiesAndNativeEffects()
@@ -4540,6 +4614,8 @@ int main()
     Runtime_EndpointGuardRevalidatesCurrentValuesAndRecovers();
     Runtime_EndpointGuardCancelsResponsesAndPreservesLocalBans();
     Runtime_EndpointGuardStopsRemainingEffectsAndOutcomeResponses();
+    Runtime_EndpointGuardDoesNotReplayAuthorizationWhileBlocked();
+    Runtime_EndpointGuardDisconnectRetiresConnectionDuringLockout();
     Runtime_SteamBanMatchingPreservesPlayerIdOwnership();
     Runtime_SteamBanExpiryAndPaginationRetainIndependentAssociations();
     Runtime_SteamBanRefreshHandlesMissingAndInvalidIdentities();

@@ -1241,7 +1241,7 @@ void PluginRuntime::HandleClientAuthorized(ICod4xHost& host)
 void PluginRuntime::HandlePlayerDisconnected(ICod4xHost& host, int slot)
 {
     RefreshEndpointGuard(host);
-    if (!loadedConfig.has_value() || !IsIngestConfigured() || slot < 0)
+    if (!loadedConfig.has_value() || slot < 0)
     {
         return;
     }

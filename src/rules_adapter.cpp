@@ -126,6 +126,10 @@ bool PluginRuntime::IsCurrentRulesTarget(ICod4xHost& host, const PendingRulesEva
 
 void PluginRuntime::QueueRulesEvaluation(ICod4xHost& host, ConnectedPlayerState& player, std::string_view observationId)
 {
+    if (!RefreshEndpointGuard(host) || !IsIngestConfigured())
+    {
+        return;
+    }
     if (player.PlayerGuid.empty() || player.ConnectionId.empty() || player.Username.empty() || player.SlotId < 0 ||
         player.ConnectionGeneration == 0)
     {
