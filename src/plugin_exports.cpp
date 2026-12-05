@@ -563,7 +563,8 @@ PCL void COD4X_CALL OnPlayerGotAuthInfo(
     const auto playerId = validSlot ? Plugin_GetPlayerID(static_cast<unsigned int>(slot)) : 0;
     const auto steamId = validSlot ? Plugin_GetPlayerSteamID(static_cast<unsigned int>(slot)) : 0;
     std::string banMessage;
-    if (!portal_cod4x::TryGetAuthenticatedPlayerBanMessage(playerId, banMessage, steamId))
+    Cod4xHostAdapter host;
+    if (!portal_cod4x::TryGetAuthenticatedPlayerBanMessage(playerId, banMessage, steamId, &host))
     {
         return;
     }
@@ -595,7 +596,8 @@ PCL void COD4X_CALL OnPlayerGetBanStatus(baninfo_t* baninfo, char* message, int 
     }
 
     std::string banMessage;
-    if (!portal_cod4x::TryGetPlayerBanMessage(baninfo->playerid, banMessage, baninfo->steamid))
+    Cod4xHostAdapter host;
+    if (!portal_cod4x::TryGetPlayerBanMessage(baninfo->playerid, banMessage, baninfo->steamid, &host))
     {
         return;
     }
