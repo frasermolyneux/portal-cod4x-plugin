@@ -40,6 +40,9 @@ std::string g_player_name = "TestPlayer";
 std::uint64_t g_player_id = 76561198000000001ULL;
 std::uint64_t g_player_steam_id = 76561198000000001ULL;
 std::string g_active_bans_response;
+std::string g_receipt_response;
+int g_receipt_mode = 0;
+bool g_receipt_header_sent = false;
 int g_command_invoker_slot = 0;
 
 void AssertTrue(bool condition, const char* failureMessage)
@@ -120,8 +123,43 @@ extern "C" ftRequest_t* COD4X_CALL Plugin_HTTP_MakeHttpRequest(
     const char*,
     byte*,
     int,
-    const char*)
+    const char* headers)
 {
+    if (!g_receipt_response.empty() && url != nullptr &&
+        std::string_view(url).find("/events/player-connected") != std::string_view::npos)
+    {
+        g_receipt_header_sent = headers != nullptr &&
+            std::string_view(headers).find("X-Portal-Credential-Rotation-Id: ") != std::string_view::npos;
+        const std::string_view nonceHeader = "X-Portal-Credential-Nonce: ";
+        const auto headerText = std::string_view(headers ? headers : "");
+        const auto nonceStart = headerText.find(nonceHeader);
+        const auto receiptNonce = g_receipt_response.find("\"nonce\":\"");
+        if (nonceStart != std::string_view::npos && receiptNonce != std::string::npos)
+        {
+            g_receipt_response.replace(receiptNonce + std::strlen("\"nonce\":\""), 36,
+                headerText.substr(nonceStart + nonceHeader.size(), 36));
+        }
+        auto* request = new ftRequest_t{};
+        request->stage = 100;
+        request->code = 202;
+        request->extrecvmsg = new msg_t{};
+        request->extrecvmsg->data = reinterpret_cast<byte*>(g_receipt_response.data());
+        request->extrecvmsg->cursize = static_cast<int>(g_receipt_response.size());
+        if (g_receipt_mode == 2)
+        {
+            static char pendingPost[] = "POST /events HTTP/1.1\r\n";
+            request->sendmsg.data = reinterpret_cast<byte*>(pendingPost);
+            request->sendmsg.cursize = sizeof(pendingPost) - 1;
+        }
+        return request;
+    }
+    if (!g_receipt_response.empty() && url != nullptr &&
+        std::string_view(url).find("/events/") != std::string_view::npos)
+    {
+        auto* request = new ftRequest_t{};
+        request->code = 202;
+        return request;
+    }
     if (!g_active_bans_response.empty() && url != nullptr &&
         std::string_view(url).find("/active-bans?") != std::string_view::npos)
     {
@@ -137,6 +175,19 @@ extern "C" ftRequest_t* COD4X_CALL Plugin_HTTP_MakeHttpRequest(
 
 extern "C" int COD4X_CALL Plugin_HTTP_SendReceiveData(ftRequest_t* request)
 {
+    if (request && request->stage == 100 && g_receipt_mode != 0)
+    {
+        static char redirect[] = "GET /redirected HTTP/1.1\r\n";
+        request->sendmsg.data = reinterpret_cast<byte*>(redirect);
+        request->sendmsg.cursize = sizeof(redirect) - 1;
+        request->stage = 101;
+        return 0;
+    }
+    if (request && request->stage == 101)
+    {
+        request->sendmsg.data = nullptr;
+        request->sendmsg.cursize = 0;
+    }
     return request ? 1 : -1;
 }
 
@@ -652,6 +703,43 @@ int main()
         authenticatedRejectMessage, &returnNow, nullptr);
     AssertTrue(authenticatedRejectMessage[0] == '\0', "Null client must not promote pending Steam identity.");
     OnTerminate();
+    g_active_bans_response.clear();
+    g_receipt_response = "{\"credentialReceipt\":{\"protocolVersion\":2,"
+        "\"gameServerId\":\"11111111-2222-3333-4444-555555555555\","
+        "\"subscriptionId\":\"cod4x-server-11111111-2222-3333-4444-555555555555\","
+        "\"rotationId\":\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\","
+        "\"nonce\":\"00000000-0000-0000-0000-000000000000\",\"receiptMac\":\"" +
+        std::string(64, 'a') + "\"}}";
+    for (int mode = 0; mode < 3; ++mode)
+    {
+        {
+            std::ofstream config(configPath);
+            config << "{\"ingestBaseUrl\":\"https://example.test/ingest\","
+                "\"ingestSubscriptionKey\":\"sub-key-test\","
+                "\"gameServerId\":\"11111111-2222-3333-4444-555555555555\","
+                "\"gameType\":\"CallOfDuty4x\","
+                "\"credentialRotationId\":\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\"}";
+        }
+        g_receipt_mode = mode;
+        g_receipt_header_sent = false;
+        g_player_id = 2000 + mode;
+        g_player_steam_id = 0;
+        AssertTrue(OnInit() == 0, "Receipt export runtime must initialize.");
+        OnPlayerConnect(0, &playerAddress, nullptr, nullptr, 0, nullptr, 0);
+        OnClientEnterWorld(&fakeClient);
+        for (int frame = 0; frame < 5; ++frame) OnFrame();
+        g_logs.clear();
+        const auto health = std::find_if(g_registered_commands.begin(), g_registered_commands.end(),
+            [](const RegisteredCommand& command) { return command.Name == "portalpluginhealth"; });
+        AssertTrue(health != g_registered_commands.end(), "Receipt health command must exist.");
+        g_command_invoker_slot = -1;
+        health->Handler();
+        const std::string expected = "credentialReceiptPresent=true";
+        AssertTrue(g_receipt_header_sent && std::any_of(g_logs.begin(), g_logs.end(), [&](const auto& line) {
+            return line.find(expected) != std::string::npos;
+        }), "The adapter must expose only a structurally valid, current-nonce receipt for Agent MAC verification.");
+        OnTerminate();
+    }
     std::filesystem::remove(configPath);
     std::cout << "All plugin export tests passed.\n";
     return 0;

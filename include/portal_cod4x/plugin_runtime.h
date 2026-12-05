@@ -46,6 +46,8 @@ struct PluginConfig
     std::string ExpectedBindIp;
     std::optional<int> ExpectedListenPort;
     std::string EndpointGuardConfigError;
+    std::string CredentialRotationId;
+    std::string CredentialRotationError;
 };
 
 struct EffectiveServerContext
@@ -106,7 +108,8 @@ public:
 
     explicit PluginRuntime(std::string configPath = std::string(kDefaultConfigFilePath),
         std::function<std::int64_t()> utcClock = {},
-        std::function<std::int64_t()> utcTicksClock = {});
+        std::function<std::int64_t()> utcTicksClock = {},
+        std::function<std::optional<std::string>()> credentialNonceGenerator = {});
 
     int Initialize(ICod4xHost& host, std::string_view version, std::string_view prefix = kDefaultBotPrefix);
     void Shutdown(ICod4xHost& host);
@@ -166,6 +169,15 @@ private:
         std::int64_t CreatedUnixSeconds = 0;
         std::size_t AttemptCount = 0;
         bool Published = false;
+    };
+
+    struct CredentialReceipt
+    {
+        std::string ServerId;
+        std::string SubscriptionId;
+        std::string RotationId;
+        std::string Nonce;
+        std::string Mac;
     };
 
     struct ConnectedPlayerState
@@ -262,6 +274,7 @@ private:
     std::string agentNameConfigPath;
     std::function<std::int64_t()> utcClock;
     std::function<std::int64_t()> utcTicksClock;
+    std::function<std::optional<std::string>()> credentialNonceGenerator;
     std::string pluginVersion = "0.0.0-unknown";
     std::string chatPrefix = std::string(kDefaultBotPrefix);
     std::string fallbackChatPrefix = std::string(kDefaultBotPrefix);
@@ -281,6 +294,9 @@ private:
     std::string endpointGuardError;
     std::string observedBindIp;
     std::string observedListenPort;
+    std::optional<CredentialReceipt> credentialReceipt;
+    std::string credentialReceiptError;
+    std::string activeCredentialNonce;
 
     IngestStage ingestStage = IngestStage::Idle;
     HttpRequestHandle ingestRequest = nullptr;
@@ -354,6 +370,7 @@ private:
     void CancelPortalWork(ICod4xHost& host);
     void AdvanceIngest(ICod4xHost& host, std::int64_t nowUnixSeconds);
     bool StartIngestBatchRequest(ICod4xHost& host, std::int64_t nowUnixSeconds);
+    void RecordCredentialReceipt(const HttpResponse& response);
     std::string BuildIngestRequestContext(std::int64_t nowUnixSeconds) const;
     void AbortIngest(ICod4xHost& host, std::int64_t nowUnixSeconds, std::string_view reason);
     void FlushServerStatusSnapshot(ICod4xHost& host, std::int64_t nowUnixSeconds);
