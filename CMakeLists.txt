@@ -58,6 +58,10 @@ target_include_directories(portal_cod4x_core
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
+if(WIN32)
+  target_link_libraries(portal_cod4x_core PUBLIC bcrypt)
+endif()
+
 target_compile_definitions(portal_cod4x_core
   PUBLIC
     PORTAL_COD4X_PLUGIN_VERSION=\"${PORTAL_COD4X_PLUGIN_VERSION}\"
