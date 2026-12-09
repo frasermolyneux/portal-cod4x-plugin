@@ -564,6 +564,13 @@ int main()
     OnPlayerGetBanStatus(&banInfo, banMessage, static_cast<int>(sizeof(banMessage)));
     AssertTrue(std::strlen(banMessage) > 0, "OnPlayerGetBanStatus should return a ban message for cached ban entries.");
 
+    char existingBanMessage[256] = "Existing ban explanation";
+    OnPlayerGetBanStatus(&banInfo, existingBanMessage, static_cast<int>(sizeof(existingBanMessage)));
+    AssertTrue(
+        std::string(existingBanMessage) == "Existing ban explanation" &&
+            std::string(banInfo.message) == "Portal callback ban reason",
+        "OnPlayerGetBanStatus should preserve an earlier hook's response.");
+
     const RegisteredCommand* registeredDumpBanListCommand = nullptr;
     for (const auto& command : g_registered_commands)
     {
