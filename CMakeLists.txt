@@ -153,6 +153,10 @@ add_executable(portal_cod4x_plugin_tests
 
 target_link_libraries(portal_cod4x_plugin_tests PRIVATE portal_cod4x_core)
 
+if(WIN32)
+  target_link_libraries(portal_cod4x_plugin_tests PRIVATE advapi32)
+endif()
+
 if(PORTAL_COD4X_PLUGIN_ARCH_COMPILE_OPTIONS)
   target_compile_options(portal_cod4x_plugin_tests PRIVATE ${PORTAL_COD4X_PLUGIN_ARCH_COMPILE_OPTIONS})
 endif()

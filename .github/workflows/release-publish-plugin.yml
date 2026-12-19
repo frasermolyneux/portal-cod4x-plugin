@@ -15,7 +15,10 @@ jobs:
       contents: write
       actions: read
       id-token: write
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    if: >-
+      ${{ github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.id == github.event.repository.id }}
     environment: Production
     runs-on: ubuntu-latest
     concurrency:
@@ -26,18 +29,31 @@ jobs:
       RELEASE_SEMVER: ""
 
     steps:
-      - name: Checkout tagged commit
+      - name: Checkout protected main history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify release commit
+        shell: bash
+        env:
+          RELEASE_COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [[ ! "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]] ||
+             ! git merge-base --is-ancestor "$RELEASE_COMMIT" HEAD; then
+            echo "Release commit is not reachable from main." >&2
+            exit 1
+          fi
+          git checkout --detach "$RELEASE_COMMIT"
 
       - name: Detect release tag on commit
         shell: pwsh
         run: |
-          git fetch --tags --force
-          $tags = git tag --points-at HEAD | Where-Object { $_ -like 'v*' }
+          $tags = git tag --points-at HEAD | Where-Object { $_ -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$' }
           if (-not $tags) {
-            Write-Host "No release-tag (v*) found on commit ${{ github.event.workflow_run.head_sha }}. Skipping publish."
+            Write-Host "No valid release tag found on the verified commit. Skipping publish."
             exit 0
           }
 
@@ -50,7 +66,7 @@ jobs:
 
       - name: Download Linux plugin artifact from release workflow
         if: env.HAS_RELEASE_TAG == 'true'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: portal-cod4x-plugin-v${{ env.RELEASE_SEMVER }}-linux-x86
           run-id: ${{ github.event.workflow_run.id }}
@@ -59,7 +75,7 @@ jobs:
 
       - name: Download Windows plugin artifact from release workflow
         if: env.HAS_RELEASE_TAG == 'true'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: portal-cod4x-plugin-v${{ env.RELEASE_SEMVER }}-windows-x86
           run-id: ${{ github.event.workflow_run.id }}
@@ -68,7 +84,7 @@ jobs:
 
       - name: Upload release bundle artifact
         if: env.HAS_RELEASE_TAG == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: portal-cod4x-plugin-${{ env.RELEASE_TAG }}
           path: release-artifacts/**/portal-cod4x-plugin.*
@@ -77,7 +93,7 @@ jobs:
 
       - name: Azure login
         if: env.HAS_RELEASE_TAG == 'true'
-        uses: azure/login@v3
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
@@ -150,7 +166,7 @@ jobs:
 
       - name: Create GitHub release
         if: env.HAS_RELEASE_TAG == 'true'
-        uses: ncipollo/release-action@v1
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1
         with:
           tag: ${{ env.RELEASE_TAG }}
           name: ${{ env.RELEASE_TAG }}
