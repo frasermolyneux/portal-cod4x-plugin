@@ -24,15 +24,15 @@ Optional: `clang-format --dry-run --Werror src/*.cpp include/portal_cod4x/*.h te
 terraform -chdir=terraform fmt -check -recursive
 ```
 
-Never run backend initialization, planning, apply, or destroy locally; those operations happen only via `deploy-dev.yml`, `deploy-prd.yml`, `destroy-environment.yml` under OIDC. Shared main-only CI validation may use `init -backend=false -lockfile=readonly` and `validate` without Azure credentials, state access, or planning.
+Never run backend initialization, planning, apply, or destroy locally. The standard `pr-verify.yml` workflow may automatically initialize the backend and plan development under OIDC for a non-draft PR; do not request its opt-in production plan without explicit user approval. The `terraform-toolchain.yml` workflow may run `init -backend=false -lockfile=readonly` and `validate` on PRs and main without Azure credentials, state access, or planning. Other backend operations remain limited to the approved deployment, destroy, and release workflows.
 
 ## Artifact ownership
 
-CI builds Linux (`.so`) / Windows (`.dll`) binaries and uploads them as GitHub Actions artifacts on every build/PR. On a release tag, `release-publish-plugin.yml` also uploads both to the Terraform-provisioned Azure Blob container (`releases/<tag>/<os>/x86/...`) and creates a GitHub Release. Installing the artifact on a game server host is out of scope for this repo.
+CI builds Linux (`.so`) / Windows (`.dll`) binaries and uploads them as GitHub Actions artifacts on every build/PR. The release version workflow runs on qualifying main-branch changes or manual dispatch; after it succeeds, `release-publish-plugin.yml` publishes tagged artifacts to the Terraform-provisioned Azure Blob container (`releases/<tag>/<os>/x86/...`) and creates a GitHub Release. Follow the user's PR, checks, review, merge, and release-monitoring workflow; trigger a release manually only when approved. Installing the artifact on a game server host is out of scope for this repo.
 
 ## Do NOT
 
 - ❌ Hard-code runtime secrets; config is cvar/env/local-JSON only (`docs/plugin-settings-rollout.md`).
 - ❌ Create or modify `portal-environments` resources/config from this repo — read-only remote state consumption only.
-- ❌ Run backend initialization, planning, apply, or destroy locally, or trigger deploy/release/destroy workflow runs.
+- ❌ Run backend initialization, planning, apply, or destroy locally, trigger deploy/destroy workflow runs, or request a production plan without explicit user approval.
 - ❌ Change workflow schedules, Terraform resource naming, or role-assignment scopes without the task explicitly calling for it.
