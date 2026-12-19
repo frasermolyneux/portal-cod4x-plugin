@@ -38,7 +38,7 @@ public:
 #ifdef _WIN32
         PSECURITY_DESCRIPTOR descriptor = nullptr;
         if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                L"D:P(A;;FA;;;OW)", SDDL_REVISION_1, &descriptor, nullptr))
+                L"D:P(A;OICI;FA;;;OW)", SDDL_REVISION_1, &descriptor, nullptr))
         {
             throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
                 "Could not create test directory security descriptor");
@@ -108,6 +108,43 @@ const std::filesystem::path& TestDirectoryPath()
     return directory.Path();
 }
 
+#ifdef _WIN32
+void VerifyOwnerOnlyAcl(const std::filesystem::path& path, bool directory)
+{
+    DWORD length = 0;
+    GetFileSecurityW(path.c_str(), DACL_SECURITY_INFORMATION, nullptr, 0, &length);
+    std::vector<unsigned char> descriptor(length);
+    SECURITY_DESCRIPTOR_CONTROL control{};
+    DWORD revision = 0;
+    BOOL present = FALSE;
+    BOOL defaulted = FALSE;
+    PACL dacl = nullptr;
+    void* ace = nullptr;
+    PSID ownerRights = nullptr;
+    if (length == 0 || !GetFileSecurityW(path.c_str(), DACL_SECURITY_INFORMATION,
+            descriptor.data(), length, &length) ||
+        !GetSecurityDescriptorControl(descriptor.data(), &control, &revision) ||
+        (directory && !(control & SE_DACL_PROTECTED)) ||
+        !GetSecurityDescriptorDacl(descriptor.data(), &present, &dacl, &defaulted) ||
+        !present || dacl == nullptr || dacl->AceCount != 1 || !GetAce(dacl, 0, &ace) ||
+        !ConvertStringSidToSidW(L"S-1-3-4", &ownerRights))
+    {
+        throw std::runtime_error("Could not verify the test directory ACL");
+    }
+    auto* allowed = static_cast<ACCESS_ALLOWED_ACE*>(ace);
+    const bool ownerOnly = allowed->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+        EqualSid(ownerRights, &allowed->SidStart) &&
+        (allowed->Mask & FILE_ALL_ACCESS) == FILE_ALL_ACCESS &&
+        (!directory || (allowed->Header.AceFlags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)) ==
+            (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE));
+    LocalFree(ownerRights);
+    if (!ownerOnly)
+    {
+        throw std::runtime_error("Test ACL must grant access only to its owner");
+    }
+}
+#endif
+
 void TestDirectory_IsPrivateAndRemoved()
 {
     std::filesystem::path path;
@@ -120,34 +157,16 @@ void TestDirectory_IsPrivateAndRemoved()
             throw std::runtime_error("Test directories must be distinct and exist");
         }
 #ifdef _WIN32
-        DWORD length = 0;
-        GetFileSecurityW(path.c_str(), DACL_SECURITY_INFORMATION, nullptr, 0, &length);
-        std::vector<unsigned char> descriptor(length);
-        SECURITY_DESCRIPTOR_CONTROL control{};
-        DWORD revision = 0;
-        BOOL present = FALSE;
-        BOOL defaulted = FALSE;
-        PACL dacl = nullptr;
-        void* ace = nullptr;
-        PSID ownerRights = nullptr;
-        if (length == 0 || !GetFileSecurityW(path.c_str(), DACL_SECURITY_INFORMATION,
-                descriptor.data(), length, &length) ||
-            !GetSecurityDescriptorControl(descriptor.data(), &control, &revision) ||
-            !(control & SE_DACL_PROTECTED) ||
-            !GetSecurityDescriptorDacl(descriptor.data(), &present, &dacl, &defaulted) ||
-            !present || dacl == nullptr || dacl->AceCount != 1 || !GetAce(dacl, 0, &ace) ||
-            !ConvertStringSidToSidW(L"S-1-3-4", &ownerRights))
+        VerifyOwnerOnlyAcl(path, true);
+        const auto file = path / "acl-test.json";
         {
-            throw std::runtime_error("Could not verify the test directory ACL");
+            std::ofstream output(file);
+            if (!output)
+            {
+                throw std::runtime_error("Could not create test file");
+            }
         }
-        auto* allowed = static_cast<ACCESS_ALLOWED_ACE*>(ace);
-        const bool ownerOnly = allowed->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
-            EqualSid(ownerRights, &allowed->SidStart);
-        LocalFree(ownerRights);
-        if (!ownerOnly)
-        {
-            throw std::runtime_error("Test directory ACL must grant access only to its owner");
-        }
+        VerifyOwnerOnlyAcl(file, false);
 #else
         struct stat info{};
         if (stat(path.c_str(), &info) != 0 || (info.st_mode & 0777) != 0700)
@@ -5147,7 +5166,15 @@ void Runtime_CredentialReceiptRespectsFullHostRequestBudget()
 
 int main()
 {
-    TestDirectory_IsPrivateAndRemoved();
+    try
+    {
+        TestDirectory_IsPrivateAndRemoved();
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << error.what() << std::endl;
+        return 1;
+    }
     Runtime_CredentialReceiptRequiresFreshSecureNonce();
     Runtime_CredentialReceiptRespectsFullHostRequestBudget();
     Runtime_CredentialReceiptRequiresAcceptedCurrentRequest();
