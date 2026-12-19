@@ -286,7 +286,7 @@ jobs:
       - calculate-version
       - build-plugin-artifacts-linux
       - build-plugin-artifacts-windows
-    if: needs.calculate-version.outputs.should_tag == 'true'
+    if: needs.calculate-version.outputs.should_tag == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
 
     steps:

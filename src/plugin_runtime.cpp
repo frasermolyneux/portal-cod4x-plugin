@@ -656,6 +656,10 @@ std::optional<PluginConfig> ParsePluginConfig(const std::string& configJson)
     PluginConfig config;
     config.GameServerId = Trim(*gameServerId);
     config.IngestBaseUrl = NormalizeBaseUrl(Trim(*ingestBaseUrl));
+    if (!config.IngestBaseUrl.starts_with("https://"))
+    {
+        return std::nullopt;
+    }
     config.IngestSubscriptionKey = Trim(*ingestSubscriptionKey);
 
     if (document->Find("credentialRotationId"))
@@ -2022,7 +2026,7 @@ bool PluginRuntime::TryLoadConfig(ICod4xHost& host, std::int64_t nowUnixSeconds)
     if (!parsedConfig.has_value())
     {
         logConfigIssue(
-            "plugin config is invalid; expected a valid JSON object with ingestBaseUrl, ingestSubscriptionKey, and gameServerId");
+            "plugin config is invalid; expected a valid JSON object with an HTTPS ingestBaseUrl, ingestSubscriptionKey, and gameServerId");
         return false;
     }
 
@@ -2051,8 +2055,8 @@ bool PluginRuntime::TryLoadConfig(ICod4xHost& host, std::int64_t nowUnixSeconds)
 
 bool PluginRuntime::IsIngestConfigured() const
 {
-    return IsPortalEndpointAllowed() && loadedConfig.has_value() && !loadedConfig->IngestBaseUrl.empty() && !loadedConfig->IngestSubscriptionKey.empty() &&
-        !loadedConfig->GameType.empty();
+    return IsPortalEndpointAllowed() && loadedConfig.has_value() && loadedConfig->IngestBaseUrl.starts_with("https://") &&
+        !loadedConfig->IngestSubscriptionKey.empty() && !loadedConfig->GameType.empty();
 }
 
 bool PluginRuntime::IsPortalEndpointAllowed(const ICod4xHost* host) const

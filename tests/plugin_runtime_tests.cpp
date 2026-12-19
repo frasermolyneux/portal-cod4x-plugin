@@ -3,18 +3,185 @@
 #include "rules_json.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <system_error>
 #include <unordered_map>
 #include <vector>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <sddl.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace
 {
+class TestDirectory
+{
+public:
+    TestDirectory(const TestDirectory&) = delete;
+    TestDirectory& operator=(const TestDirectory&) = delete;
+
+    TestDirectory()
+    {
+#ifdef _WIN32
+        PSECURITY_DESCRIPTOR descriptor = nullptr;
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                L"D:P(A;OICI;FA;;;OW)", SDDL_REVISION_1, &descriptor, nullptr))
+        {
+            throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
+                "Could not create test directory security descriptor");
+        }
+        SECURITY_ATTRIBUTES attributes{sizeof(attributes), descriptor, FALSE};
+        const auto processId = GetCurrentProcessId();
+#else
+        const auto processId = getpid();
+#endif
+        for (unsigned int attempt = 0; attempt < 128; ++attempt)
+        {
+            const auto candidate = std::filesystem::path(PORTAL_COD4X_TEST_ROOT) /
+                ("portal-cod4x-tests-" + std::to_string(processId) + "-" + std::to_string(attempt));
+#ifdef _WIN32
+            if (CreateDirectoryW(candidate.c_str(), &attributes))
+            {
+                path_ = candidate;
+                break;
+            }
+            const auto error = GetLastError();
+            if (error != ERROR_ALREADY_EXISTS)
+            {
+                LocalFree(descriptor);
+                throw std::system_error(static_cast<int>(error), std::system_category(),
+                    "Could not create test directory");
+            }
+#else
+            if (mkdir(candidate.c_str(), S_IRWXU) == 0)
+            {
+                path_ = candidate;
+                break;
+            }
+            if (errno != EEXIST)
+            {
+                throw std::system_error(errno, std::generic_category(), "Could not create test directory");
+            }
+#endif
+        }
+#ifdef _WIN32
+        LocalFree(descriptor);
+#endif
+        if (path_.empty())
+        {
+            throw std::runtime_error("Could not find an unused test directory");
+        }
+    }
+
+    ~TestDirectory()
+    {
+        std::error_code error;
+        std::filesystem::remove_all(path_, error);
+        if (error)
+        {
+            std::cerr << "Could not remove test directory: " << error.message() << std::endl;
+        }
+    }
+
+    const std::filesystem::path& Path() const { return path_; }
+
+private:
+    std::filesystem::path path_;
+};
+
+const std::filesystem::path& TestDirectoryPath()
+{
+    static const TestDirectory directory;
+    return directory.Path();
+}
+
+#ifdef _WIN32
+void VerifyOwnerOnlyAcl(const std::filesystem::path& path, bool directory)
+{
+    DWORD length = 0;
+    GetFileSecurityW(path.c_str(), DACL_SECURITY_INFORMATION, nullptr, 0, &length);
+    std::vector<unsigned char> descriptor(length);
+    SECURITY_DESCRIPTOR_CONTROL control{};
+    DWORD revision = 0;
+    BOOL present = FALSE;
+    BOOL defaulted = FALSE;
+    PACL dacl = nullptr;
+    void* ace = nullptr;
+    PSID ownerRights = nullptr;
+    if (length == 0 || !GetFileSecurityW(path.c_str(), DACL_SECURITY_INFORMATION,
+            descriptor.data(), length, &length) ||
+        !GetSecurityDescriptorControl(descriptor.data(), &control, &revision) ||
+        (directory && !(control & SE_DACL_PROTECTED)) ||
+        !GetSecurityDescriptorDacl(descriptor.data(), &present, &dacl, &defaulted) ||
+        !present || dacl == nullptr || dacl->AceCount != 1 || !GetAce(dacl, 0, &ace) ||
+        !ConvertStringSidToSidW(L"S-1-3-4", &ownerRights))
+    {
+        throw std::runtime_error("Could not verify the test directory ACL");
+    }
+    auto* allowed = static_cast<ACCESS_ALLOWED_ACE*>(ace);
+    const bool ownerOnly = allowed->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+        EqualSid(ownerRights, &allowed->SidStart) &&
+        (allowed->Mask & FILE_ALL_ACCESS) == FILE_ALL_ACCESS &&
+        (!directory || (allowed->Header.AceFlags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)) ==
+            (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE));
+    LocalFree(ownerRights);
+    if (!ownerOnly)
+    {
+        throw std::runtime_error("Test ACL must grant access only to its owner");
+    }
+}
+#endif
+
+void TestDirectory_IsPrivateAndRemoved()
+{
+    std::filesystem::path path;
+    {
+        TestDirectory first;
+        TestDirectory second;
+        path = first.Path();
+        if (path == second.Path() || !std::filesystem::is_directory(path) ||
+            path.parent_path() != std::filesystem::path(PORTAL_COD4X_TEST_ROOT))
+        {
+            throw std::runtime_error("Test directories must be distinct and inside the build directory");
+        }
+#ifdef _WIN32
+        VerifyOwnerOnlyAcl(path, true);
+        const auto file = path / "acl-test.json";
+        {
+            std::ofstream output(file);
+            if (!output)
+            {
+                throw std::runtime_error("Could not create test file");
+            }
+        }
+        VerifyOwnerOnlyAcl(file, false);
+#else
+        struct stat info{};
+        if (stat(path.c_str(), &info) != 0 || (info.st_mode & 0777) != 0700)
+        {
+            throw std::runtime_error("Test directory must be accessible only to its owner");
+        }
+#endif
+    }
+    if (std::filesystem::exists(path))
+    {
+        throw std::runtime_error("Test directory was not removed");
+    }
+}
+
 class FakeHost final : public portal_cod4x::ICod4xHost
 {
 public:
@@ -229,7 +396,7 @@ void Assert(bool condition, const char* message)
 std::filesystem::path WriteRuntimeConfig(std::string_view testName,
     std::optional<std::string_view> agentName = std::nullopt, std::string_view extraFields = {})
 {
-    const std::filesystem::path configPath = std::filesystem::temp_directory_path() /
+    const std::filesystem::path configPath = TestDirectoryPath() /
         ("portal-cod4x-plugin.runtime." + std::string(testName) + ".json");
     std::ofstream configFile(configPath);
     configFile
@@ -506,7 +673,7 @@ void Runtime_AgentNameStartupRejectsStaleOrInvalidSidecars()
 
 void Runtime_LoadsConfigAndStoresServerContext()
 {
-    const std::filesystem::path configPath = std::filesystem::temp_directory_path() / "portal-cod4x-plugin.runtime.test.json";
+    const std::filesystem::path configPath = TestDirectoryPath() / "portal-cod4x-plugin.runtime.test.json";
 
     {
         std::ofstream configFile(configPath);
@@ -552,7 +719,7 @@ void Runtime_LoadsConfigAndStoresServerContext()
 
 void Runtime_EmitsAndFlushesPlayerConnectedEvent()
 {
-    const std::filesystem::path configPath = std::filesystem::temp_directory_path() / "portal-cod4x-plugin.ingest.test.json";
+    const std::filesystem::path configPath = TestDirectoryPath() / "portal-cod4x-plugin.ingest.test.json";
 
     {
         std::ofstream configFile(configPath);
@@ -613,7 +780,7 @@ void Runtime_EmitsAndFlushesPlayerConnectedEvent()
 
 void Runtime_EmitsPlayerConnectedOncePerConnection()
 {
-    const std::filesystem::path configPath = std::filesystem::temp_directory_path() / "portal-cod4x-plugin.once.test.json";
+    const std::filesystem::path configPath = TestDirectoryPath() / "portal-cod4x-plugin.once.test.json";
 
     {
         std::ofstream configFile(configPath);
@@ -692,7 +859,7 @@ void Runtime_EmitsPlayerConnectedOncePerConnection()
 
 void Runtime_ServerStatusSnapshot_ReconcilesLiveSlotsAcrossMapRotation()
 {
-    const std::filesystem::path configPath = std::filesystem::temp_directory_path() / "portal-cod4x-plugin.serverstatus.test.json";
+    const std::filesystem::path configPath = TestDirectoryPath() / "portal-cod4x-plugin.serverstatus.test.json";
 
     {
         std::ofstream configFile(configPath);
@@ -1636,7 +1803,7 @@ void Runtime_DedicatedPlaytimeDisconnectUsesResolvedIdentity()
 
 void Runtime_EmitsEmptyIpWhenConnectAddressUnavailable()
 {
-    const std::filesystem::path configPath = std::filesystem::temp_directory_path() / "portal-cod4x-plugin.noip.test.json";
+    const std::filesystem::path configPath = TestDirectoryPath() / "portal-cod4x-plugin.noip.test.json";
 
     {
         std::ofstream configFile(configPath);
@@ -1696,7 +1863,7 @@ void Runtime_EmitsEmptyIpWhenConnectAddressUnavailable()
 
 void Runtime_AuthorizedIdentity_AllowsDisconnectEventWhenPlayerIdUnavailableAtDisconnect()
 {
-    const std::filesystem::path configPath = std::filesystem::temp_directory_path() / "portal-cod4x-plugin.authorized.test.json";
+    const std::filesystem::path configPath = TestDirectoryPath() / "portal-cod4x-plugin.authorized.test.json";
 
     {
         std::ofstream configFile(configPath);
@@ -1757,7 +1924,7 @@ void Runtime_AuthorizedIdentity_AllowsDisconnectEventWhenPlayerIdUnavailableAtDi
 
 void Runtime_DropsPoisonEventsAndUnblocksOtherQueues()
 {
-    const std::filesystem::path configPath = std::filesystem::temp_directory_path() / "portal-cod4x-plugin.poison.test.json";
+    const std::filesystem::path configPath = TestDirectoryPath() / "portal-cod4x-plugin.poison.test.json";
 
     {
         std::ofstream configFile(configPath);
@@ -1960,7 +2127,7 @@ void Runtime_HandleClientCommand_PortalPluginHealth_RespectsCommandAuthorization
 
 void Runtime_HandleClientCommand_PortalPluginHealth_RespectsPortalEnabledFlag()
 {
-    const std::filesystem::path configPath = std::filesystem::temp_directory_path() / "portal-cod4x-plugin.portalpluginhealth-disabled.test.json";
+    const std::filesystem::path configPath = TestDirectoryPath() / "portal-cod4x-plugin.portalpluginhealth-disabled.test.json";
 
     {
         std::ofstream configFile(configPath);
@@ -2004,7 +2171,7 @@ void Runtime_HandleClientCommand_PortalPluginHealth_RespectsPortalEnabledFlag()
 void Runtime_HandleClientCommand_PortalPluginHealth_IgnoresMalformedPortalEnabledFlag()
 {
     const std::filesystem::path configPath =
-        std::filesystem::temp_directory_path() / "portal-cod4x-plugin.portalpluginhealth-malformed-enabled.test.json";
+        TestDirectoryPath() / "portal-cod4x-plugin.portalpluginhealth-malformed-enabled.test.json";
 
     {
         std::ofstream configFile(configPath);
@@ -2058,7 +2225,7 @@ void Runtime_HandleClientCommand_PortalPluginHealth_IgnoresMalformedPortalEnable
 
 void Runtime_LoadsActiveBanCacheAndAnswersBanQuery()
 {
-    const std::filesystem::path configPath = std::filesystem::temp_directory_path() / "portal-cod4x-plugin.bansync.test.json";
+    const std::filesystem::path configPath = TestDirectoryPath() / "portal-cod4x-plugin.bansync.test.json";
 
     {
         std::ofstream configFile(configPath);
@@ -2224,7 +2391,7 @@ void Runtime_PlayerBanMutationHintsUpdateCacheImmediately()
 void Runtime_ServerOriginBanRendersDumpBanListAndEvictsOnImport()
 {
     const std::filesystem::path configPath =
-        std::filesystem::temp_directory_path() / "portal-cod4x-plugin.dumpban.test.json";
+        TestDirectoryPath() / "portal-cod4x-plugin.dumpban.test.json";
 
     {
         std::ofstream configFile(configPath);
@@ -2337,7 +2504,7 @@ void Runtime_ServerOriginBanRendersDumpBanListAndEvictsOnImport()
 void Runtime_PortalLiftedBanIssuesNativeUnban()
 {
     const std::filesystem::path configPath =
-        std::filesystem::temp_directory_path() / "portal-cod4x-plugin.liftunban.test.json";
+        TestDirectoryPath() / "portal-cod4x-plugin.liftunban.test.json";
 
     {
         std::ofstream configFile(configPath);
@@ -2424,7 +2591,7 @@ void Runtime_ServerOriginBanNickCannotForgePortalManagedMarker()
 void Runtime_JsonUnescapeDecodesUnicodeEscapesInConfigStrings()
 {
     const std::filesystem::path configPath =
-        std::filesystem::temp_directory_path() / "portal-cod4x-plugin.jsonunescape.test.json";
+        TestDirectoryPath() / "portal-cod4x-plugin.jsonunescape.test.json";
 
     {
         std::ofstream configFile(configPath);
@@ -2608,7 +2775,7 @@ void Runtime_LogLevelSetWithoutAnnouncement_DoesNotLog()
 
 void Runtime_LogFilteringByLevel()
 {
-    const std::filesystem::path configPath = std::filesystem::temp_directory_path() / "portal-cod4x-plugin.log-filtering.test.json";
+    const std::filesystem::path configPath = TestDirectoryPath() / "portal-cod4x-plugin.log-filtering.test.json";
 
     {
         std::ofstream configFile(configPath);
@@ -2710,7 +2877,7 @@ void InitializePlugin_FallsBackWhenPrefixOrVersionMissing()
 
 void Runtime_HandleChatMessage_StripsLeadingControlByteFromPayload()
 {
-    const std::filesystem::path configPath = std::filesystem::temp_directory_path() / "portal-cod4x-plugin.chatstrip.test.json";
+    const std::filesystem::path configPath = TestDirectoryPath() / "portal-cod4x-plugin.chatstrip.test.json";
 
     {
         std::ofstream configFile(configPath);
@@ -4825,6 +4992,12 @@ void Runtime_CredentialReceiptRejectsInvalidConfigAndGuardTransitions()
         portal_cod4x::PluginRuntime runtime(config.string(), {}, {},
             [] { return std::optional<std::string>("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"); });
         runtime.Initialize(host, "0.5.0");
+        if (scenario == 2)
+        {
+            Assert(std::any_of(host.Logs.begin(), host.Logs.end(), [](const auto& line) {
+                return line.find("HTTPS ingestBaseUrl") != std::string::npos;
+            }), "An insecure ingest endpoint must be rejected during config loading");
+        }
         runtime.HandlePlayerConnect(host, 2, "198.51.100.10");
         runtime.HandlePlayerConnected(host, 2);
         if (scenario == 3)
@@ -4843,10 +5016,13 @@ void Runtime_CredentialReceiptRejectsInvalidConfigAndGuardTransitions()
         };
         Assert(has("credentialReceiptPresent=false"), "Legacy, malformed, insecure and blocked requests cannot prove rotation");
         if (scenario == 1) Assert(has("credentialReceiptError=credentialRotationId"), "Malformed rotation ID must be visible");
-        if (scenario == 2) Assert(has("credentialReceiptError=credential receipt requires HTTPS"), "Insecure proof must be diagnosed");
         if (scenario == 4) Assert(has("credentialReceiptError=credential receipt request headers exceed"),
             "Oversize host headers must be diagnosed rather than producing a false receipt");
-        if (scenario != 3)
+        if (scenario == 2)
+        {
+            Assert(host.Requests.empty(), "An insecure ingest endpoint must not receive any outbound request");
+        }
+        else if (scenario != 3)
         {
             const auto request = std::find_if(host.Requests.begin(), host.Requests.end(), [](const auto& entry) {
                 return entry.Url.ends_with("/events/player-connected");
@@ -5000,6 +5176,15 @@ void Runtime_CredentialReceiptRespectsFullHostRequestBudget()
 
 int main()
 {
+    try
+    {
+        TestDirectory_IsPrivateAndRemoved();
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << error.what() << std::endl;
+        return 1;
+    }
     Runtime_CredentialReceiptRequiresFreshSecureNonce();
     Runtime_CredentialReceiptRespectsFullHostRequestBudget();
     Runtime_CredentialReceiptRequiresAcceptedCurrentRequest();
