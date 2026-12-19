@@ -90,6 +90,10 @@ the same build version as the produced artifact.
 
 ### Test/build mode (default)
 
+Run tests only from a trusted build directory and trusted ancestors, just as when executing
+the compiled binaries. Runtime test configuration files are staged in an owner-only,
+per-process subdirectory of that build directory, not the shared system temporary directory.
+
 ```pwsh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release

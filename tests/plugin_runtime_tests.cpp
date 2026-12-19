@@ -50,7 +50,7 @@ public:
 #endif
         for (unsigned int attempt = 0; attempt < 128; ++attempt)
         {
-            const auto candidate = std::filesystem::temp_directory_path() /
+            const auto candidate = std::filesystem::path(PORTAL_COD4X_TEST_ROOT) /
                 ("portal-cod4x-tests-" + std::to_string(processId) + "-" + std::to_string(attempt));
 #ifdef _WIN32
             if (CreateDirectoryW(candidate.c_str(), &attributes))
@@ -152,9 +152,10 @@ void TestDirectory_IsPrivateAndRemoved()
         TestDirectory first;
         TestDirectory second;
         path = first.Path();
-        if (path == second.Path() || !std::filesystem::is_directory(path))
+        if (path == second.Path() || !std::filesystem::is_directory(path) ||
+            path.parent_path() != std::filesystem::path(PORTAL_COD4X_TEST_ROOT))
         {
-            throw std::runtime_error("Test directories must be distinct and exist");
+            throw std::runtime_error("Test directories must be distinct and inside the build directory");
         }
 #ifdef _WIN32
         VerifyOwnerOnlyAcl(path, true);

@@ -152,6 +152,9 @@ add_executable(portal_cod4x_plugin_tests
 )
 
 target_link_libraries(portal_cod4x_plugin_tests PRIVATE portal_cod4x_core)
+target_compile_definitions(portal_cod4x_plugin_tests
+  PRIVATE PORTAL_COD4X_TEST_ROOT="${CMAKE_CURRENT_BINARY_DIR}"
+)
 
 if(WIN32)
   target_link_libraries(portal_cod4x_plugin_tests PRIVATE advapi32)
