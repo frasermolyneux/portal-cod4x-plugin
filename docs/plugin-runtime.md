@@ -4,7 +4,7 @@
 
 The runtime loads `portal-cod4x-plugin.config.json` during startup. Required fields:
 
-- `ingestBaseUrl`
+- `ingestBaseUrl` (must use `https://`; other schemes are rejected before Portal I/O)
 - `ingestSubscriptionKey`
 - `gameServerId`
 

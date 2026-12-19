@@ -19,7 +19,7 @@ Required fields:
 - `gameType` (`CallOfDuty4x`)
 - `refreshIntervalSeconds` (15-900, default 120)
 
-The plugin authenticates to APIM with the short `ingestSubscriptionKey` (sent as the `Ocp-Apim-Subscription-Key` header). APIM's managed identity forwards events to Service Bus and proxies active-ban reads to the Repository API, so the plugin no longer needs an Entra ID app registration or client secret.
+`ingestBaseUrl` must use `https://`; non-HTTPS endpoints are rejected before Portal I/O so the `ingestSubscriptionKey` is never sent in cleartext. The plugin authenticates to APIM with this short key (sent as the `Ocp-Apim-Subscription-Key` header). APIM's managed identity forwards events to Service Bus and proxies active-ban reads to the Repository API, so the plugin no longer needs an Entra ID app registration or client secret.
 
 An example file is provided at `portal-cod4x-plugin.config.example.json`.
 
