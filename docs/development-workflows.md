@@ -48,7 +48,7 @@ label run cannot replace the required `build-and-test` check or cancel pending v
 | Non-draft `opened`, `synchronize`, `reopened`, `ready_for_review` | Run `build-and-test`. On success build and upload Linux and Windows x86 artifacts, plan Development unless `deploy-dev` is present, and plan Production for a same-repository PR carrying `run-prd-plan`. |
 | Add `run-prd-plan` to a non-draft, same-repository PR | PR Controls verifies the latest non-draft source `build-and-test` for the exact PR head and tested merge, then calls PR Verify for the Production plan only on success. No rebuild, artifact upload or Development plan. |
 | Other label added (even with `run-prd-plan` present), draft, or label added to a fork PR | No work in either workflow. `deploy-dev` is not a deployment trigger. |
-| Any label removed | Neither workflow runs. Removing a label does not cancel a running plan. |
+| Any label removed | Neither workflow runs. A queued or retried Production plan that has not yet started Terraform fails closed once `run-prd-plan` is gone; removal does not cancel a plan already running. |
 
 Request `run-prd-plan` only with explicit user approval. Only the latest source run for the
 current head and tested merge counts: a missing, superseded, skipped, cancelled or failed build
@@ -58,3 +58,10 @@ in-flight source run before failing closed. If `main` has moved since that run, 
 differs and verification fails; update the branch so PR Verify revalidates, then re-add the
 approved label. A label run is not evidence of source validation. Neither workflow applies
 Terraform or publishes a plugin release.
+
+After entering the Production slot and before planning, the Production job rechecks through the
+GitHub API that the PR is still open and non-draft, still carries `run-prd-plan`, and still has
+the same head and tested merge. It fails closed if any of these changed or the PR cannot be read.
+Partial re-runs reuse earlier job results, so a label-requested plan also requires verification
+from the same PR Controls attempt. To retry one, use **Re-run all jobs** on the PR Controls run;
+re-running only the failed or plan jobs fails before planning.

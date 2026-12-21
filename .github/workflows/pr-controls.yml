@@ -18,6 +18,8 @@ jobs:
     permissions:
       actions: read
     runs-on: ubuntu-latest
+    outputs:
+      verified-attempt: ${{ steps.receipt.outputs.attempt }}
     steps:
       - name: Verify current PR build
         uses: frasermolyneux/actions/verify-pr-validation@27c65180a89e03e6b5a763e7857feb56de1faa83 # verify-pr-validation/v1.0.0
@@ -27,6 +29,9 @@ jobs:
           head-sha: ${{ github.event.pull_request.head.sha }}
           merge-sha: ${{ github.sha }}
           github-token: ${{ github.token }}
+      - name: Record the verified attempt
+        id: receipt
+        run: echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   plan-prd:
     needs: verify-pr-validation
@@ -36,3 +41,5 @@ jobs:
       id-token: write
       pull-requests: write
     uses: ./.github/workflows/pr-verify.yml
+    with:
+      verified-attempt: ${{ needs.verify-pr-validation.outputs.verified-attempt }}
