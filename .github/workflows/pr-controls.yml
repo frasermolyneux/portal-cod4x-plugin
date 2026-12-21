@@ -1,0 +1,38 @@
+name: PR Controls
+
+on:
+  pull_request:
+    branches:
+      - main
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  verify-pr-validation:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+      github.event.label.name == 'run-prd-plan' && github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.labels.*.name, 'run-prd-plan')
+    permissions:
+      actions: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify current PR build
+        uses: frasermolyneux/actions/verify-pr-validation@27c65180a89e03e6b5a763e7857feb56de1faa83 # verify-pr-validation/v1.0.0
+        with:
+          required-job: build-and-test
+          pull-request-number: ${{ github.event.pull_request.number }}
+          head-sha: ${{ github.event.pull_request.head.sha }}
+          merge-sha: ${{ github.sha }}
+          github-token: ${{ github.token }}
+
+  plan-prd:
+    needs: verify-pr-validation
+    if: needs.verify-pr-validation.result == 'success'
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    uses: ./.github/workflows/pr-verify.yml

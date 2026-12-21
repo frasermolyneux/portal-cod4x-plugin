@@ -1,22 +1,29 @@
 name: PR Verify
+run-name: "PR Verify #${{ github.event.pull_request.number }} ${{ github.event.action }} ${{ github.sha }}"
 
 on:
   pull_request:
     branches:
       - main
-    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call:
 
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A verified plan request must not displace even a pending source run.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.action == 'labeled' && github.run_id || 'source' }}
+  cancel-in-progress: false
 
 jobs:
   build-and-test:
+    name: ${{ github.event.action == 'labeled' && 'No build (plan request)' || 'build-and-test' }}
     permissions:
       contents: read
-    if: github.event.pull_request.draft == false && contains(fromJson('["opened","synchronize","reopened","ready_for_review"]'), github.event.action)
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.draft == false &&
+      startsWith(github.workflow_ref, format('{0}/.github/workflows/pr-verify.yml@', github.repository)) &&
+      contains(fromJson('["opened","synchronize","reopened","ready_for_review"]'), github.event.action)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -56,6 +63,7 @@ jobs:
     environment: Development
     concurrency:
       group: ${{ github.repository }}-dev
+      queue: max
     steps:
       - name: Terraform Plan (Development)
         uses: frasermolyneux/actions/terraform-plan@977ddbedf7f5c6e2fae98ff1d6ec6a9c7669d778 # terraform-plan/v6.0.0
@@ -300,13 +308,23 @@ jobs:
       contents: read
       id-token: write
       pull-requests: write
-    if: github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'run-prd-plan') && (contains(fromJson('["opened","synchronize","reopened","ready_for_review"]'), github.event.action) || (github.event.action == 'labeled' && github.event.label.name == 'run-prd-plan'))
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' &&
+      github.event.pull_request.draft == false && github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.labels.*.name, 'run-prd-plan') &&
+      ((contains(fromJson('["opened","synchronize","reopened","ready_for_review"]'), github.event.action) &&
+        needs.build-and-test.result == 'success') ||
+       (github.event.action == 'labeled' && github.event.label.name == 'run-prd-plan' &&
+        startsWith(github.workflow_ref, format('{0}/.github/workflows/pr-controls.yml@', github.repository)) &&
+        needs.build-and-test.result == 'skipped'))
     needs:
       - build-and-test
     runs-on: ubuntu-latest
     environment: Production
     concurrency:
       group: ${{ github.repository }}-prd
+      queue: max
     steps:
       - name: Terraform Plan (Production)
         uses: frasermolyneux/actions/terraform-plan@977ddbedf7f5c6e2fae98ff1d6ec6a9c7669d778 # terraform-plan/v6.0.0

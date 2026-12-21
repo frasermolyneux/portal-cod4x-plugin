@@ -34,7 +34,7 @@ ctest --test-dir build --output-on-failure --build-config Release
 - `docs/plugin-development.md` — build modes, versioning, CI artifact naming
 - `docs/plugin-runtime.md` — ABI wiring, startup broadcast, ban diagnostics
 - `docs/plugin-settings-rollout.md` — runtime config contract and Azure source of truth
-- `docs/development-workflows.md` — local prerequisites, CI workflow list
+- [Development workflows](../docs/development-workflows.md#pr-verify) — local prerequisites and PR Verify / PR Controls event matrix. Only request `run-prd-plan` with explicit user approval; label runs and push builds do not validate the PR merge.
 
 ## Terraform toolchain
 
