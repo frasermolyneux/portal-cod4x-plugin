@@ -27,6 +27,9 @@ Closes #
 <!--
 Paste command output. Be specific: "all tests passed" is not enough —
 show the command and the summary line.
+Link the current PR Verify source build-and-test result, not a skipped check,
+push build or PR Controls run. Request run-prd-plan only with explicit user approval; report
+its production plan separately. See docs/development-workflows.md#pr-verify.
 -->
 
 ### Build

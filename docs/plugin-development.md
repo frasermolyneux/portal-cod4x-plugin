@@ -142,7 +142,7 @@ branch. The published commit must remain reachable from `main` and have a semant
 Manual release workflow runs on other branches may build artifacts but do not create release tags.
 Protect release tags and the Production environment separately in GitHub repository settings.
 
-`build-and-test.yml`, `pr-verify.yml`, and `release-version-and-tag.yml` publish Linux x86 and Windows x86 plugin binaries. For Windows builds, CI uses `windows-sdk/com_plugin.lib` when present and otherwise generates a temporary fallback import library from the canonical symbol manifest at `windows-sdk/com_plugin.exports.txt` and the configured host module name (`COD4X_WINDOWS_HOST_MODULE`, default `exec_cod4boom.exe`) before building. CI then verifies both:
+`build-and-test.yml`, [PR Verify source runs](development-workflows.md#pr-verify), and `release-version-and-tag.yml` upload Linux x86 and Windows x86 plugin binaries as workflow artifacts. Label events do not produce artifacts. For Windows builds, CI uses `windows-sdk/com_plugin.lib` when present and otherwise generates a temporary fallback import library from the canonical symbol manifest at `windows-sdk/com_plugin.exports.txt` and the configured host module name (`COD4X_WINDOWS_HOST_MODULE`, default `exec_cod4boom.exe`) before building. CI then verifies both:
 
 - the plugin import table contains the expected host module
 - the host module import section contains every required symbol from `windows-sdk/com_plugin.exports.txt`

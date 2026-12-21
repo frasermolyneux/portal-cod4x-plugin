@@ -32,7 +32,29 @@ ctest --test-dir build --output-on-failure --build-config Release
 
 ## CI workflows
 
-- `build-and-test.yml` runs for `feature/**`, `bugfix/**`, and `hotfix/**` pushes.
-- `pr-verify.yml` runs for pull requests and enforces draft-aware validation.
+- `build-and-test.yml` runs for `feature/**`, `bugfix/**`, and `hotfix/**` pushes. Its `build-and-test-push` check does not validate a PR merge.
+- [PR Verify and PR Controls](#pr-verify) separate source validation from production plan requests on PRs targeting `main`.
 - `codequality.yml` runs scheduled Monday scans, push-to-main scans, and PR dependency review.
 - `dependabot-automerge.yml` applies org policy and auto-merges safe Dependabot updates.
+
+### PR Verify
+
+`pr-verify.yml` owns source validation. Its run name records the PR number, source event and
+tested merge SHA. `pr-controls.yml` handles label additions separately so that even a skipped
+label run cannot replace the required `build-and-test` check or cancel pending validation.
+
+| Event | Work |
+| --- | --- |
+| Non-draft `opened`, `synchronize`, `reopened`, `ready_for_review` | Run `build-and-test`. On success build and upload Linux and Windows x86 artifacts, plan Development unless `deploy-dev` is present, and plan Production for a same-repository PR carrying `run-prd-plan`. |
+| Add `run-prd-plan` to a non-draft, same-repository PR | PR Controls verifies the latest non-draft source `build-and-test` for the exact PR head and tested merge, then calls PR Verify for the Production plan only on success. No rebuild, artifact upload or Development plan. |
+| Other label added (even with `run-prd-plan` present), draft, or label added to a fork PR | No work in either workflow. `deploy-dev` is not a deployment trigger. |
+| Any label removed | Neither workflow runs. Removing a label does not cancel a running plan. |
+
+Request `run-prd-plan` only with explicit user approval. Only the latest source run for the
+current head and tested merge counts: a missing, superseded, skipped, cancelled or failed build
+is not a pass. The pinned `verify-pr-validation` action reads run and job metadata with
+`actions: read` only, without checkout or cloud access, and waits up to 15 minutes for an
+in-flight source run before failing closed. If `main` has moved since that run, the tested merge
+differs and verification fails; update the branch so PR Verify revalidates, then re-add the
+approved label. A label run is not evidence of source validation. Neither workflow applies
+Terraform or publishes a plugin release.
