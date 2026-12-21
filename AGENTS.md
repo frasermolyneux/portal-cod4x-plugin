@@ -26,7 +26,7 @@ Optional: `clang-format --dry-run --Werror src/*.cpp include/portal_cod4x/*.h te
 terraform -chdir=terraform fmt -check -recursive
 ```
 
-Never run backend initialization, planning, apply, or destroy locally. [PR Verify](docs/development-workflows.md#pr-verify) may automatically initialize the backend and plan development under OIDC after a non-draft source build. Do not request `run-prd-plan` without explicit user approval. Adding it runs PR Controls to verify the current merge's source build and request only a production plan; neither a label run nor a push build replaces source validation. The `terraform-toolchain.yml` workflow may run `init -backend=false -lockfile=readonly` and `validate` on PRs and main without Azure credentials, state access, or planning. Other backend operations remain limited to the approved deployment, destroy, and release workflows.
+Never run backend initialization, planning, apply, or destroy locally. [PR Verify](docs/development-workflows.md#pr-verify) may automatically initialize the backend and plan development under OIDC after a non-draft source build. Do not request `run-prd-plan` without explicit user approval. Adding it runs PR Controls to verify the current merge's source build and request only a production plan; neither a label run nor a push build replaces source validation. The plan rechecks the open PR, label, head and tested merge first; retry only with **Re-run all jobs** on PR Controls. The `terraform-toolchain.yml` workflow may run `init -backend=false -lockfile=readonly` and `validate` on PRs and main without Azure credentials, state access, or planning. Other backend operations remain limited to the approved deployment, destroy, and release workflows.
 
 ## Artifact ownership
 
